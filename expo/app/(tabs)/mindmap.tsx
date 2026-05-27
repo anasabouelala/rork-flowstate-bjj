@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -11,6 +11,7 @@ import {
   Alert,
   Platform,
   PanResponder,
+  type PanResponderInstance,
 } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -24,7 +25,7 @@ import {
   Layers,
   ZoomIn,
   ZoomOut,
-  Move,
+  Maximize,
 } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import Colors from '@/constants/colors';
@@ -34,11 +35,8 @@ import { useRouter } from 'expo-router';
 import { Strategy, Technique, MindmapNode, TechniqueCategory } from '@/types';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
-const NODE_SIZE = 90;
-const CANVAS_WIDTH = SCREEN_WIDTH * 3;
-const CANVAS_HEIGHT = 1200;
-const HORIZONTAL_OFFSET = 150;
-const VERTICAL_OFFSET = 140;
+const NODE_SIZE = 96;
+const CANVAS_SIZE = 4000;
 
 const CATEGORY_COLORS: Record<TechniqueCategory, string> = {
   guard: Colors.dark.accent,
@@ -65,68 +63,65 @@ export default function MindmapScreen() {
     removeNodeFromStrategy,
     addConnectionToStrategy,
     updateNodePosition,
+    updateStrategy,
   } = useApp();
   const { t, rtl } = useLanguage();
   const router = useRouter();
 
+  // --- Strategy selection state ---
   const [selectedStrategyId, setSelectedStrategyId] = useState<string | null>(null);
   const [showNewStrategyModal, setShowNewStrategyModal] = useState(false);
   const [showAddNodeModal, setShowAddNodeModal] = useState(false);
   const [newStrategyName, setNewStrategyName] = useState('');
   const [newStrategyDesc, setNewStrategyDesc] = useState('');
+
+  // --- Canvas state ---
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [scale, setScale] = useState(1);
-  const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
-  const [dragOffset, setDragOffset] = useState<Record<string, { x: number; y: number }>>({});
-  const [activeDragNodeId, setActiveDragNodeId] = useState<string | null>(null);
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const [dragPositions, setDragPositions] = useState<Record<string, { x: number; y: number }>>({});
 
-  const lastPanOffset = useRef({ x: 0, y: 0 });
+  // --- Refs for PanResponder callbacks (avoid stale closures) ---
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+  const strategyRef = useRef<Strategy | null>(null);
+  const selectedNodeRef = useRef<string | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number; nodeX: number; nodeY: number }>({
+    x: 0, y: 0, nodeX: 0, nodeY: 0,
+  });
+  const nodeRespondersRef = useRef<Record<string, PanResponderInstance>>({});
 
+  // --- Current strategy ---
   const currentStrategy = useMemo(() => {
     if (!selectedStrategyId) return null;
     return strategies.find((s) => s.id === selectedStrategyId) || null;
   }, [selectedStrategyId, strategies]);
 
-  const canvasPanResponder = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: (_, gs) => Math.abs(gs.dx) > 5 || Math.abs(gs.dy) > 5,
-      onPanResponderGrant: () => {
-        lastPanOffset.current = { ...panOffset };
-      },
-      onPanResponderMove: (_, gs) => {
-        setPanOffset({
-          x: lastPanOffset.current.x + gs.dx,
-          y: lastPanOffset.current.y + gs.dy,
-        });
-      },
-      onPanResponderRelease: () => {},
-    })
-  ).current;
+  useEffect(() => {
+    strategyRef.current = currentStrategy;
+  }, [currentStrategy]);
 
+  useEffect(() => {
+    selectedNodeRef.current = selectedNodeId;
+  }, [selectedNodeId]);
+
+  // --- Zoom ---
   const handleZoomIn = useCallback(() => {
-    setScale((prev) => Math.min(prev + 0.2, 2.5));
-    if (Platform.OS !== 'web') {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    }
+    setScale((prev) => Math.min(prev + 0.25, 2.5));
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   }, []);
 
   const handleZoomOut = useCallback(() => {
-    setScale((prev) => Math.max(prev - 0.2, 0.3));
-    if (Platform.OS !== 'web') {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    }
+    setScale((prev) => Math.max(prev - 0.25, 0.3));
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   }, []);
 
   const handleResetView = useCallback(() => {
     setScale(1);
-    setPanOffset({ x: 0, y: 0 });
-    lastPanOffset.current = { x: 0, y: 0 };
-    if (Platform.OS !== 'web') {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
   }, []);
 
+  // --- Strategy CRUD ---
   const handleCreateStrategy = useCallback(() => {
     if (!newStrategyName.trim()) {
       Alert.alert(t.common.error, t.mindmap.strategyName);
@@ -138,11 +133,9 @@ export default function MindmapScreen() {
     setNewStrategyDesc('');
     setShowNewStrategyModal(false);
     setSelectedNodeId(null);
-    setDragOffset({});
-    setPanOffset({ x: 0, y: 0 });
-    if (Platform.OS !== 'web') {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    }
+    setDragPositions({});
+    setScale(1);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   }, [newStrategyName, newStrategyDesc, createStrategy, t]);
 
   const handleDeleteStrategy = useCallback(
@@ -156,7 +149,8 @@ export default function MindmapScreen() {
             deleteStrategy(strategyId);
             if (selectedStrategyId === strategyId) {
               setSelectedStrategyId(null);
-              setDragOffset({});
+              setDragPositions({});
+              setSelectedNodeId(null);
             }
           },
         },
@@ -165,51 +159,157 @@ export default function MindmapScreen() {
     [deleteStrategy, selectedStrategyId, t]
   );
 
+  // --- Node helpers ---
+  const getNodePosition = useCallback(
+    (node: MindmapNode): { x: number; y: number } => {
+      return dragPositions[node.id] ?? { x: node.x, y: node.y };
+    },
+    [dragPositions]
+  );
+
+  const getNodeLevelColor = useCallback(
+    (node: MindmapNode): string => {
+      const technique = techniques.find((tech) => tech.id === node.techniqueId);
+      if (technique?.level) return LEVEL_COLORS[technique.level] || LEVEL_COLORS.beginner;
+      return LEVEL_COLORS.beginner;
+    },
+    [techniques]
+  );
+
   const canCreateNode = useMemo(() => {
     if (!currentStrategy) return false;
     if (currentStrategy.nodes.length === 0) return true;
     return selectedNodeId !== null;
   }, [currentStrategy, selectedNodeId]);
 
+  // --- PanResponder factory (stable, cached via ref) ---
+  const getNodeResponder = useCallback(
+    (nodeId: string, nodeX: number, nodeY: number): PanResponderInstance => {
+      if (nodeRespondersRef.current[nodeId]) {
+        return nodeRespondersRef.current[nodeId];
+      }
+      const pr = PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onStartShouldSetPanResponderCapture: () => true,
+        onMoveShouldSetPanResponder: (_, gs) =>
+          Math.abs(gs.dx) > 2 || Math.abs(gs.dy) > 2,
+        onMoveShouldSetPanResponderCapture: (_, gs) =>
+          Math.abs(gs.dx) > 2 || Math.abs(gs.dy) > 2,
+        onShouldBlockNativeResponder: () => true,
+        onPanResponderGrant: () => {
+          const strat = strategyRef.current;
+          const node = strat?.nodes.find((n) => n.id === nodeId);
+          const currentX = node ? node.x : nodeX;
+          const currentY = node ? node.y : nodeY;
+          // Check dragPositions for current offset
+          const dp = dragPositions[nodeId];
+          dragStartRef.current = {
+            x: 0,
+            y: 0,
+            nodeX: dp?.x ?? currentX,
+            nodeY: dp?.y ?? currentY,
+          };
+          setActiveDragId(nodeId);
+        },
+        onPanResponderMove: (_, gs) => {
+          const s = scaleRef.current;
+          const newX = dragStartRef.current.nodeX + gs.dx / s;
+          const newY = dragStartRef.current.nodeY + gs.dy / s;
+          setDragPositions((prev) => {
+            const entry = prev[nodeId];
+            if (entry && Math.abs(entry.x - newX) < 0.5 && Math.abs(entry.y - newY) < 0.5) {
+              return prev; // skip update if nearly identical
+            }
+            return { ...prev, [nodeId]: { x: newX, y: newY } };
+          });
+        },
+        onPanResponderRelease: (_, _gs) => {
+          const finalX = dragStartRef.current.nodeX;
+          const finalY = dragStartRef.current.nodeY;
+          // Read the latest from state via ref
+          setDragPositions((prev) => {
+            const pos = prev[nodeId];
+            if (pos) {
+              const strat = strategyRef.current;
+              if (strat) {
+                updateNodePosition(strat.id, nodeId, pos.x, pos.y);
+              }
+            } else {
+              const strat = strategyRef.current;
+              if (strat) {
+                updateNodePosition(strat.id, nodeId, finalX, finalY);
+              }
+            }
+            const next = { ...prev };
+            delete next[nodeId];
+            return next;
+          });
+          setActiveDragId(null);
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        },
+        onPanResponderTerminate: () => {
+          setDragPositions((prev) => {
+            const next = { ...prev };
+            delete next[nodeId];
+            return next;
+          });
+          setActiveDragId(null);
+        },
+      });
+      nodeRespondersRef.current[nodeId] = pr;
+      return pr;
+    },
+    [updateNodePosition, dragPositions]
+  );
+
+  // --- Node press (selection) ---
+  const handleNodePress = useCallback(
+    (nodeId: string) => {
+      setSelectedNodeId((prev) => (prev === nodeId ? null : nodeId));
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    },
+    []
+  );
+
+  // --- Add node (atomic: node + optional connection in one update) ---
   const handleAddNode = useCallback(
     (technique: Technique) => {
-      if (!currentStrategy) return;
+      const strat = strategyRef.current;
+      if (!strat) return;
 
-      const existingNode = currentStrategy.nodes.find((n) => n.techniqueId === technique.id);
+      const existingNode = strat.nodes.find((n) => n.techniqueId === technique.id);
       if (existingNode) {
         Alert.alert(t.mindmap.alreadyAdded, t.mindmap.alreadyAdded);
         return;
       }
 
-      const nodeId = `node_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+      const selNodeId = selectedNodeRef.current;
+      const nodeId = `n_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
       let newX: number;
       let newY: number;
 
-      if (currentStrategy.nodes.length === 0) {
-        newX = CANVAS_WIDTH / 2;
-        newY = 150;
-      } else if (selectedNodeId) {
-        const parentNode = currentStrategy.nodes.find((n) => n.id === selectedNodeId);
-        if (parentNode) {
-          const parentX = dragOffset[parentNode.id]?.x ?? parentNode.x;
-          const parentY = dragOffset[parentNode.id]?.y ?? parentNode.y;
-          
-          const existingChildren = currentStrategy.connections.filter(
-            (c) => c.fromNodeId === selectedNodeId
+      if (strat.nodes.length === 0) {
+        newX = CANVAS_SIZE / 2;
+        newY = 200;
+      } else if (selNodeId) {
+        const parent = strat.nodes.find((n) => n.id === selNodeId);
+        if (parent) {
+          const px = parent.x;
+          const py = parent.y;
+          const childCount = strat.connections.filter(
+            (c) => c.fromNodeId === selNodeId
           ).length;
-          
-          const offsetDirection = existingChildren % 2 === 0 ? 1 : -1;
-          const offsetMultiplier = Math.floor(existingChildren / 2) + 1;
-          
-          newX = parentX + offsetDirection * HORIZONTAL_OFFSET * offsetMultiplier;
-          newY = parentY + VERTICAL_OFFSET;
+          const dir = childCount % 2 === 0 ? 1 : -1;
+          const step = Math.floor(childCount / 2) + 1;
+          newX = px + dir * 180 * step;
+          newY = py + 200 + (childCount > 0 ? Math.floor(childCount / 2) * 60 : 0);
         } else {
-          newX = CANVAS_WIDTH / 2 + Math.random() * 100 - 50;
-          newY = 150 + currentStrategy.nodes.length * 80;
+          newX = CANVAS_SIZE / 2 + (Math.random() - 0.5) * 200;
+          newY = 200 + strat.nodes.length * 100;
         }
       } else {
-        newX = CANVAS_WIDTH / 2 + Math.random() * 100 - 50;
-        newY = 150 + currentStrategy.nodes.length * 80;
+        newX = CANVAS_SIZE / 2 + (Math.random() - 0.5) * 200;
+        newY = 200 + strat.nodes.length * 100;
       }
 
       const node: MindmapNode = {
@@ -221,41 +321,33 @@ export default function MindmapScreen() {
         category: technique.category,
       };
 
-      addNodeToStrategy(currentStrategy.id, node);
+      // Atomic update: add node + optional connection in one call
+      const updatedNodes = [...strat.nodes, node];
+      const updatedConnections =
+        selNodeId && strat.nodes.length > 0
+          ? [
+              ...strat.connections,
+              {
+                id: `c_${Date.now()}`,
+                fromNodeId: selNodeId,
+                toNodeId: nodeId,
+              },
+            ]
+          : strat.connections;
 
-      if (selectedNodeId && currentStrategy.nodes.length > 0) {
-        const connectionId = `conn_${Date.now()}`;
-        addConnectionToStrategy(currentStrategy.id, {
-          id: connectionId,
-          fromNodeId: selectedNodeId,
-          toNodeId: nodeId,
-        });
-      }
+      updateStrategy(strat.id, {
+        nodes: updatedNodes,
+        connections: updatedConnections,
+      });
 
       setSelectedNodeId(nodeId);
       setShowAddNodeModal(false);
-
-      if (Platform.OS !== 'web') {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      }
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     },
-    [currentStrategy, addNodeToStrategy, addConnectionToStrategy, selectedNodeId, dragOffset, t]
+    [updateStrategy, t]
   );
 
-  const handleNodePress = useCallback(
-    (nodeId: string) => {
-      if (selectedNodeId === nodeId) {
-        setSelectedNodeId(null);
-      } else {
-        setSelectedNodeId(nodeId);
-        if (Platform.OS !== 'web') {
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        }
-      }
-    },
-    [selectedNodeId]
-  );
-
+  // --- Delete node ---
   const handleRemoveNode = useCallback(
     (nodeId: string) => {
       if (!currentStrategy) return;
@@ -267,11 +359,12 @@ export default function MindmapScreen() {
           onPress: () => {
             removeNodeFromStrategy(currentStrategy.id, nodeId);
             setSelectedNodeId(null);
-            setDragOffset((prev) => {
-              const updated = { ...prev };
-              delete updated[nodeId];
-              return updated;
+            setDragPositions((prev) => {
+              const next = { ...prev };
+              delete next[nodeId];
+              return next;
             });
+            delete nodeRespondersRef.current[nodeId];
           },
         },
       ]);
@@ -279,75 +372,19 @@ export default function MindmapScreen() {
     [currentStrategy, removeNodeFromStrategy, t]
   );
 
-  const createNodePanResponder = useCallback(
-    (nodeId: string, initialX: number, initialY: number) => {
-      let startX = dragOffset[nodeId]?.x ?? initialX;
-      let startY = dragOffset[nodeId]?.y ?? initialY;
-      let isDragging = false;
-      let lastTapTime = 0;
-
-      return PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: (_, gs) => Math.abs(gs.dx) > 3 || Math.abs(gs.dy) > 3,
-        onPanResponderGrant: () => {
-          startX = dragOffset[nodeId]?.x ?? initialX;
-          startY = dragOffset[nodeId]?.y ?? initialY;
-          isDragging = false;
-          setActiveDragNodeId(nodeId);
-        },
-        onPanResponderMove: (_, gs) => {
-          if (Math.abs(gs.dx) > 3 || Math.abs(gs.dy) > 3) {
-            isDragging = true;
-          }
-          const newX = startX + gs.dx / scale;
-          const newY = startY + gs.dy / scale;
-          setDragOffset((prev) => ({
-            ...prev,
-            [nodeId]: { x: newX, y: newY },
-          }));
-        },
-        onPanResponderRelease: (_, gs) => {
-          setActiveDragNodeId(null);
-          if (isDragging) {
-            const finalX = startX + gs.dx / scale;
-            const finalY = startY + gs.dy / scale;
-            setDragOffset((prev) => ({
-              ...prev,
-              [nodeId]: { x: finalX, y: finalY },
-            }));
-            if (currentStrategy) {
-              updateNodePosition(currentStrategy.id, nodeId, finalX, finalY);
-            }
-            if (Platform.OS !== 'web') {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            }
-          } else {
-            const now = Date.now();
-            if (now - lastTapTime > 300) {
-              handleNodePress(nodeId);
-            }
-            lastTapTime = now;
-          }
-        },
-      });
+  // --- Bezier curve path for connectors ---
+  const getCurvedPath = useCallback(
+    (x1: number, y1: number, x2: number, y2: number): string => {
+      const cy1 = y1 + NODE_SIZE / 2;  // bottom of top node
+      const cy2 = y2 - NODE_SIZE / 2;  // top of bottom node
+      const dy = Math.abs(cy2 - cy1);
+      const cp = Math.max(dy * 0.5, 50);
+      return `M ${x1} ${cy1} C ${x1} ${cy1 + cp}, ${x2} ${cy2 - cp}, ${x2} ${cy2}`;
     },
-    [dragOffset, scale, currentStrategy, updateNodePosition, handleNodePress]
+    []
   );
 
-  const getNodePosition = useCallback(
-    (node: MindmapNode) => {
-      return dragOffset[node.id] ?? { x: node.x, y: node.y };
-    },
-    [dragOffset]
-  );
-
-  const getCurvedPath = useCallback((x1: number, y1: number, x2: number, y2: number) => {
-    const startY = y1 + NODE_SIZE / 2;
-    const endY = y2 - NODE_SIZE / 2;
-    const midY = (startY + endY) / 2;
-    return `M ${x1} ${startY} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${endY}`;
-  }, []);
-
+  // --- === RENDER: Strategy List === ---
   const renderStrategyList = () => (
     <ScrollView style={styles.listContainer} showsVerticalScrollIndicator={false}>
       <View style={[styles.header, rtl && styles.headerRtl]}>
@@ -386,15 +423,15 @@ export default function MindmapScreen() {
         </View>
       ) : (
         <View style={styles.strategiesList}>
-          {strategies.map((strategy, index) => (
+          {strategies.map((strat, index) => (
             <TouchableOpacity
-              key={strategy.id}
+              key={strat.id}
               onPress={() => {
-                setSelectedStrategyId(strategy.id);
+                setSelectedStrategyId(strat.id);
                 setSelectedNodeId(null);
                 setScale(1);
-                setPanOffset({ x: 0, y: 0 });
-                setDragOffset({});
+                setDragPositions({});
+                nodeRespondersRef.current = {};
               }}
               activeOpacity={0.8}
             >
@@ -416,23 +453,23 @@ export default function MindmapScreen() {
                       />
                     </View>
                     <View style={[styles.strategyInfo, rtl && styles.strategyInfoRtl]}>
-                      <Text style={[styles.strategyName, rtl && styles.textRtl]}>{strategy.name}</Text>
-                      {strategy.description && (
+                      <Text style={[styles.strategyName, rtl && styles.textRtl]}>{strat.name}</Text>
+                      {strat.description ? (
                         <Text style={[styles.strategyDesc, rtl && styles.textRtl]} numberOfLines={1}>
-                          {strategy.description}
+                          {strat.description}
                         </Text>
-                      )}
+                      ) : null}
                       <View style={[styles.strategyMeta, rtl && styles.strategyMetaRtl]}>
                         <View style={styles.metaBadge}>
                           <Text style={styles.metaBadgeText}>
-                            {strategy.nodes.length} {t.common.techniques}
+                            {strat.nodes.length} {t.common.techniques}
                           </Text>
                         </View>
                       </View>
                     </View>
                     <View style={[styles.strategyActions, rtl && styles.strategyActionsRtl]}>
                       <TouchableOpacity
-                        onPress={() => handleDeleteStrategy(strategy.id)}
+                        onPress={() => handleDeleteStrategy(strat.id)}
                         hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                         style={styles.deleteButton}
                       >
@@ -451,24 +488,34 @@ export default function MindmapScreen() {
           ))}
         </View>
       )}
-
       <View style={styles.bottomPadding} />
     </ScrollView>
   );
 
+  // --- === RENDER: Canvas / Mindmap === ---
   const renderMindMap = () => {
     if (!currentStrategy) return null;
 
     const hasNodes = currentStrategy.nodes.length > 0;
+    const selNode = selectedNodeId
+      ? currentStrategy.nodes.find((n) => n.id === selectedNodeId)
+      : null;
+
+    // Calculate visible center offset for the ScrollView
+    const startOffset = hasNodes
+      ? { x: 0, y: 0 }
+      : { x: (CANVAS_SIZE - SCREEN_WIDTH) / 2, y: 50 };
 
     return (
       <View style={styles.canvasContainer}>
+        {/* Header bar */}
         <View style={styles.canvasHeader}>
           <TouchableOpacity
             onPress={() => {
               setSelectedStrategyId(null);
               setSelectedNodeId(null);
-              setDragOffset({});
+              setDragPositions({});
+              nodeRespondersRef.current = {};
             }}
             style={styles.backButton}
           >
@@ -480,50 +527,46 @@ export default function MindmapScreen() {
             </Text>
             <Text style={styles.canvasSubtitle}>
               {currentStrategy.nodes.length} {t.common.techniques}
+              {currentStrategy.connections.length > 0
+                ? ` · ${currentStrategy.connections.length} connections`
+                : ''}
             </Text>
           </View>
           <TouchableOpacity
             style={[styles.addNodeButton, !canCreateNode && styles.addNodeButtonDisabled]}
             onPress={() => setShowAddNodeModal(true)}
             disabled={!canCreateNode}
+            activeOpacity={0.7}
           >
             <Plus size={20} color={canCreateNode ? Colors.dark.background : Colors.dark.textMuted} />
           </TouchableOpacity>
         </View>
 
-        {selectedNodeId && (
+        {/* Selected node action bar */}
+        {selNode && (
           <View style={styles.selectedNodeBar}>
-            <Text style={styles.selectedNodeText}>{t.mindmap.nodeSelectedAddLinked}</Text>
+            <Text style={styles.selectedNodeText} numberOfLines={1}>
+              {selNode.label} — {t.mindmap.nodeSelectedAddLinked}
+            </Text>
             <View style={styles.selectedNodeActions}>
               <TouchableOpacity
                 style={styles.selectedNodeAction}
-                onPress={() => handleRemoveNode(selectedNodeId)}
+                onPress={() => handleRemoveNode(selNode.id)}
               >
                 <Trash2 size={18} color={Colors.dark.error} />
               </TouchableOpacity>
-              <TouchableOpacity style={styles.selectedNodeAction} onPress={() => setSelectedNodeId(null)}>
+              <TouchableOpacity
+                style={styles.selectedNodeAction}
+                onPress={() => setSelectedNodeId(null)}
+              >
                 <X size={18} color={Colors.dark.textMuted} />
               </TouchableOpacity>
             </View>
           </View>
         )}
 
-        {hasNodes && (
-          <View style={styles.zoomControls}>
-            <TouchableOpacity style={styles.zoomButton} onPress={handleZoomIn}>
-              <ZoomIn size={20} color={Colors.dark.text} />
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.zoomButton} onPress={handleZoomOut}>
-              <ZoomOut size={20} color={Colors.dark.text} />
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.zoomButton} onPress={handleResetView}>
-              <Move size={20} color={Colors.dark.text} />
-            </TouchableOpacity>
-            <Text style={styles.zoomText}>{Math.round(scale * 100)}%</Text>
-          </View>
-        )}
-
-        <View style={styles.mindMapWrapper}>
+        {/* Canvas area with ScrollView for panning */}
+        <View style={styles.canvasArea}>
           {!hasNodes ? (
             <TouchableOpacity
               style={styles.emptyCanvas}
@@ -536,106 +579,143 @@ export default function MindmapScreen() {
               </View>
             </TouchableOpacity>
           ) : (
-            <View
-              style={[
-                styles.canvasScrollArea,
-                {
-                  transform: [
-                    { translateX: panOffset.x },
-                    { translateY: panOffset.y },
-                    { scale: scale },
-                  ],
-                },
-              ]}
-              {...canvasPanResponder.panHandlers}
+            <ScrollView
+              horizontal
+              bounces={false}
+              showsHorizontalScrollIndicator={false}
+              scrollEnabled={!activeDragId}
+              contentOffset={startOffset}
+              style={styles.canvasScrollH}
             >
-              <View style={[styles.mindMapCanvas, { width: CANVAS_WIDTH, height: CANVAS_HEIGHT }]}>
-                <Svg
-                  style={StyleSheet.absoluteFill}
-                  width={CANVAS_WIDTH}
-                  height={CANVAS_HEIGHT}
-                  pointerEvents="none"
+              <ScrollView
+                bounces={false}
+                showsVerticalScrollIndicator={false}
+                scrollEnabled={!activeDragId}
+                contentOffset={{ x: 0, y: startOffset.y }}
+                style={styles.canvasScrollV}
+              >
+                <View
+                  style={[
+                    styles.canvasContent,
+                    { transform: [{ scale }] },
+                  ]}
                 >
-                  {currentStrategy.connections.map((conn) => {
-                    const fromNode = currentStrategy.nodes.find((n) => n.id === conn.fromNodeId);
-                    const toNode = currentStrategy.nodes.find((n) => n.id === conn.toNodeId);
-                    if (!fromNode || !toNode) return null;
+                  {/* SVG connectors layer */}
+                  <Svg
+                    style={StyleSheet.absoluteFill}
+                    width={CANVAS_SIZE}
+                    height={CANVAS_SIZE}
+                    pointerEvents="none"
+                  >
+                    {currentStrategy.connections.map((conn) => {
+                      const fromNode = currentStrategy.nodes.find(
+                        (n) => n.id === conn.fromNodeId
+                      );
+                      const toNode = currentStrategy.nodes.find(
+                        (n) => n.id === conn.toNodeId
+                      );
+                      if (!fromNode || !toNode) return null;
 
-                    const fromPos = getNodePosition(fromNode);
-                    const toPos = getNodePosition(toNode);
+                      const fp = getNodePosition(fromNode);
+                      const tp = getNodePosition(toNode);
+
+                      return (
+                        <Path
+                          key={conn.id}
+                          d={getCurvedPath(fp.x, fp.y, tp.x, tp.y)}
+                          stroke={Colors.dark.accent}
+                          strokeWidth={2.5}
+                          strokeLinecap="round"
+                          fill="none"
+                          opacity={0.6}
+                        />
+                      );
+                    })}
+                  </Svg>
+
+                  {/* Node circles */}
+                  {currentStrategy.nodes.map((node) => {
+                    const pos = getNodePosition(node);
+                    const levelColor = getNodeLevelColor(node);
+                    const isSelected = selectedNodeId === node.id;
+                    const isDragging = activeDragId === node.id;
+                    const responder = getNodeResponder(node.id, node.x, node.y);
 
                     return (
-                      <Path
-                        key={conn.id}
-                        d={getCurvedPath(fromPos.x, fromPos.y, toPos.x, toPos.y)}
-                        stroke={Colors.dark.accent}
-                        strokeWidth={2.5}
-                        strokeLinecap="round"
-                        fill="none"
-                        opacity={0.7}
-                      />
-                    );
-                  })}
-                </Svg>
-
-                {currentStrategy.nodes.map((node) => {
-                  const pos = getNodePosition(node);
-                  const technique = techniques.find((t) => t.id === node.techniqueId);
-                  const levelColor = technique
-                    ? LEVEL_COLORS[technique.level] || LEVEL_COLORS.beginner
-                    : LEVEL_COLORS.beginner;
-                  const isSelected = selectedNodeId === node.id;
-                  const isDragging = activeDragNodeId === node.id;
-
-                  const nodePanResponder = createNodePanResponder(node.id, node.x, node.y);
-
-                  return (
-                    <View
-                      key={node.id}
-                      style={[
-                        styles.nodeContainer,
-                        {
-                          left: pos.x - NODE_SIZE / 2,
-                          top: pos.y - NODE_SIZE / 2,
-                          zIndex: isDragging ? 100 : isSelected ? 50 : 1,
-                        },
-                      ]}
-                      {...nodePanResponder.panHandlers}
-                    >
                       <View
+                        key={node.id}
                         style={[
-                          styles.nodeCircle,
+                          styles.nodeOuter,
                           {
-                            borderColor: isSelected ? Colors.dark.accent : levelColor,
-                            backgroundColor: isSelected ? `${Colors.dark.accent}30` : `${levelColor}25`,
-                            shadowColor: isSelected ? Colors.dark.accent : levelColor,
-                            shadowOpacity: isSelected ? 0.6 : 0.3,
+                            left: pos.x - NODE_SIZE / 2,
+                            top: pos.y - NODE_SIZE / 2,
+                            zIndex: isDragging ? 999 : isSelected ? 10 : 1,
                           },
                         ]}
+                        {...responder.panHandlers}
                       >
-                        <Text
-                          style={[styles.nodeText, { color: isSelected ? '#fff' : Colors.dark.text }]}
-                          numberOfLines={3}
-                          adjustsFontSizeToFit
-                          minimumFontScale={0.6}
+                        <TouchableOpacity
+                          activeOpacity={0.8}
+                          onPress={() => handleNodePress(node.id)}
                         >
-                          {node.label}
-                        </Text>
+                          <View
+                            style={[
+                              styles.nodeCircle,
+                              {
+                                borderColor: isSelected ? Colors.dark.accent : levelColor,
+                                backgroundColor: isSelected
+                                  ? `${Colors.dark.accent}30`
+                                  : `${levelColor}20`,
+                                shadowColor: isSelected ? Colors.dark.accent : levelColor,
+                                shadowOpacity: isSelected ? 0.5 : 0.25,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.nodeText,
+                                { color: isSelected ? '#fff' : Colors.dark.text },
+                              ]}
+                              numberOfLines={3}
+                              adjustsFontSizeToFit
+                              minimumFontScale={0.55}
+                            >
+                              {node.label}
+                            </Text>
+                          </View>
+                        </TouchableOpacity>
+                        {isSelected && (
+                          <View style={styles.nodeDot} />
+                        )}
                       </View>
-                      {isSelected && (
-                        <View style={[styles.nodeSelectedIndicator, { backgroundColor: Colors.dark.accent }]} />
-                      )}
-                    </View>
-                  );
-                })}
-              </View>
-            </View>
+                    );
+                  })}
+                </View>
+              </ScrollView>
+            </ScrollView>
           )}
         </View>
 
+        {/* Zoom controls */}
+        {hasNodes && (
+          <View style={styles.zoomControls}>
+            <TouchableOpacity style={styles.zoomButton} onPress={handleZoomIn}>
+              <ZoomIn size={20} color={Colors.dark.text} />
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.zoomButton} onPress={handleZoomOut}>
+              <ZoomOut size={20} color={Colors.dark.text} />
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.zoomButton} onPress={handleResetView}>
+              <Maximize size={20} color={Colors.dark.text} />
+            </TouchableOpacity>
+            <Text style={styles.zoomText}>{Math.round(scale * 100)}%</Text>
+          </View>
+        )}
+
+        {/* Instructions */}
         {!hasNodes && (
           <View style={styles.instructionBanner}>
-            <Text style={styles.instructionText}>Tap the + button to add your first technique</Text>
+            <Text style={styles.instructionText}>Tap + to add your first technique</Text>
             <View style={styles.levelLegend}>
               <View style={styles.legendItem}>
                 <View style={[styles.legendDot, { backgroundColor: LEVEL_COLORS.beginner }]} />
@@ -652,11 +732,10 @@ export default function MindmapScreen() {
             </View>
           </View>
         )}
-
         {hasNodes && !selectedNodeId && (
           <View style={styles.instructionBanner}>
             <Text style={styles.instructionText}>
-              Select a node to add connected techniques or drag to reposition
+              Tap a node to select it, then add linked techniques. Drag nodes to reposition.
             </Text>
           </View>
         )}
@@ -664,6 +743,7 @@ export default function MindmapScreen() {
     );
   };
 
+  // --- === RENDER: Modals === ---
   const renderNewStrategyModal = () => (
     <Modal visible={showNewStrategyModal} transparent animationType="fade">
       <View style={styles.modalOverlay}>
@@ -679,7 +759,6 @@ export default function MindmapScreen() {
               <X size={24} color={Colors.dark.text} />
             </TouchableOpacity>
           </View>
-
           <TextInput
             style={[styles.input, rtl && styles.inputRtl]}
             placeholder={t.mindmap.strategyName}
@@ -687,8 +766,8 @@ export default function MindmapScreen() {
             value={newStrategyName}
             onChangeText={setNewStrategyName}
             textAlign={rtl ? 'right' : 'left'}
+            autoFocus
           />
-
           <TextInput
             style={[styles.input, styles.inputMultiline, rtl && styles.inputRtl]}
             placeholder={t.mindmap.descriptionOptional}
@@ -699,7 +778,6 @@ export default function MindmapScreen() {
             numberOfLines={3}
             textAlign={rtl ? 'right' : 'left'}
           />
-
           <TouchableOpacity style={styles.submitButton} onPress={handleCreateStrategy}>
             <LinearGradient
               colors={[Colors.dark.accent, Colors.dark.gradient.end]}
@@ -729,7 +807,8 @@ export default function MindmapScreen() {
           {selectedNodeId && currentStrategy && (
             <View style={styles.linkingInfo}>
               <Text style={styles.linkingText}>
-                New technique will be linked to: {currentStrategy.nodes.find((n) => n.id === selectedNodeId)?.label}
+                Linking to:{' '}
+                {currentStrategy.nodes.find((n) => n.id === selectedNodeId)?.label}
               </Text>
             </View>
           )}
@@ -752,28 +831,36 @@ export default function MindmapScreen() {
               </View>
             ) : (
               techniques.map((technique) => {
-                const isAdded = currentStrategy?.nodes.some((n) => n.techniqueId === technique.id);
-                const categoryColor = CATEGORY_COLORS[technique.category];
-                const levelColor = LEVEL_COLORS[technique.level] || LEVEL_COLORS.beginner;
+                const isAdded = currentStrategy?.nodes.some(
+                  (n) => n.techniqueId === technique.id
+                );
+                const catColor = CATEGORY_COLORS[technique.category];
+                const lvlColor =
+                  LEVEL_COLORS[technique.level] || LEVEL_COLORS.beginner;
                 return (
                   <TouchableOpacity
                     key={technique.id}
                     style={[styles.techniqueItem, isAdded && styles.techniqueItemDisabled]}
                     onPress={() => !isAdded && handleAddNode(technique)}
                     disabled={isAdded}
+                    activeOpacity={0.7}
                   >
-                    <View style={[styles.techniqueColorBar, { backgroundColor: categoryColor }]} />
+                    <View style={[styles.techniqueColorBar, { backgroundColor: catColor }]} />
                     <View style={styles.techniqueContent}>
-                      <Text style={[styles.techniqueName, rtl && styles.textRtl]}>{technique.name}</Text>
+                      <Text style={[styles.techniqueName, rtl && styles.textRtl]}>
+                        {technique.name}
+                      </Text>
                       <View style={styles.techniqueMetaRow}>
                         <Text style={styles.techniqueCategory}>{technique.category}</Text>
-                        <View style={[styles.levelBadge, { backgroundColor: `${levelColor}30` }]}>
-                          <View style={[styles.levelDot, { backgroundColor: levelColor }]} />
-                          <Text style={[styles.levelText, { color: levelColor }]}>{technique.level}</Text>
+                        <View style={[styles.levelTag, { backgroundColor: `${lvlColor}25` }]}>
+                          <View style={[styles.levelTagDot, { backgroundColor: lvlColor }]} />
+                          <Text style={[styles.levelTagText, { color: lvlColor }]}>
+                            {technique.level}
+                          </Text>
                         </View>
                       </View>
                     </View>
-                    {isAdded && <Text style={styles.addedBadge}>{t.mindmap.added}</Text>}
+                    {isAdded && <Text style={styles.addedTag}>{t.mindmap.added}</Text>}
                   </TouchableOpacity>
                 );
               })
@@ -793,11 +880,13 @@ export default function MindmapScreen() {
   );
 }
 
+// --- Styles ---
 const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: Colors.dark.background,
   },
+  // --- List ---
   listContainer: {
     flex: 1,
     paddingHorizontal: 20,
@@ -968,6 +1057,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // --- Canvas ---
   canvasContainer: {
     flex: 1,
   },
@@ -1018,8 +1108,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    paddingVertical: 12,
-    backgroundColor: `${Colors.dark.accent}15`,
+    paddingVertical: 10,
+    backgroundColor: `${Colors.dark.accent}12`,
     borderBottomWidth: 1,
     borderBottomColor: Colors.dark.cardBorder,
   },
@@ -1028,6 +1118,7 @@ const styles = StyleSheet.create({
     color: Colors.dark.accent,
     fontWeight: '500' as const,
     flex: 1,
+    marginRight: 12,
   },
   selectedNodeActions: {
     flexDirection: 'row',
@@ -1041,45 +1132,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  zoomControls: {
-    position: 'absolute',
-    right: 16,
-    top: 140,
-    backgroundColor: Colors.dark.surface,
-    borderRadius: 12,
-    padding: 8,
-    gap: 8,
-    zIndex: 100,
-    borderWidth: 1,
-    borderColor: Colors.dark.cardBorder,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 4,
-    elevation: 4,
-  },
-  zoomButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 8,
-    backgroundColor: Colors.dark.surfaceLight,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  zoomText: {
-    fontSize: 10,
-    color: Colors.dark.textMuted,
-    textAlign: 'center',
-    fontWeight: '600' as const,
-  },
-  mindMapWrapper: {
+  canvasArea: {
     flex: 1,
     overflow: 'hidden',
   },
-  canvasScrollArea: {
+  canvasScrollH: {
     flex: 1,
   },
-  mindMapCanvas: {
+  canvasScrollV: {
+    flex: 1,
+  },
+  canvasContent: {
+    width: CANVAS_SIZE,
+    height: CANVAS_SIZE,
     position: 'relative',
   },
   emptyCanvas: {
@@ -1103,9 +1168,10 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     paddingHorizontal: 40,
   },
-  nodeContainer: {
+  nodeOuter: {
     position: 'absolute',
     alignItems: 'center',
+    justifyContent: 'center',
   },
   nodeCircle: {
     width: NODE_SIZE,
@@ -1121,22 +1187,54 @@ const styles = StyleSheet.create({
   },
   nodeText: {
     fontSize: 11,
-    fontWeight: '600' as const,
+    fontWeight: '700' as const,
     textAlign: 'center',
     lineHeight: 14,
   },
-  nodeSelectedIndicator: {
+  nodeDot: {
     position: 'absolute',
-    bottom: -6,
-    width: 12,
-    height: 12,
-    borderRadius: 6,
+    bottom: -5,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: Colors.dark.accent,
     borderWidth: 2,
     borderColor: Colors.dark.background,
   },
+  zoomControls: {
+    position: 'absolute',
+    right: 16,
+    top: 140,
+    backgroundColor: Colors.dark.surface,
+    borderRadius: 12,
+    padding: 6,
+    gap: 6,
+    zIndex: 100,
+    borderWidth: 1,
+    borderColor: Colors.dark.cardBorder,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
+    elevation: 4,
+  },
+  zoomButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 8,
+    backgroundColor: Colors.dark.surfaceLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  zoomText: {
+    fontSize: 10,
+    color: Colors.dark.textMuted,
+    textAlign: 'center',
+    fontWeight: '600' as const,
+  },
   instructionBanner: {
     backgroundColor: Colors.dark.surfaceLight,
-    paddingVertical: 12,
+    paddingVertical: 10,
     paddingHorizontal: 20,
     borderTopWidth: 1,
     borderTopColor: Colors.dark.cardBorder,
@@ -1145,12 +1243,13 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: Colors.dark.textMuted,
     textAlign: 'center',
+    fontWeight: '500' as const,
   },
   levelLegend: {
     flexDirection: 'row',
     justifyContent: 'center',
     gap: 16,
-    marginTop: 10,
+    marginTop: 8,
   },
   legendItem: {
     flexDirection: 'row',
@@ -1166,18 +1265,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: Colors.dark.textMuted,
   },
-  linkingInfo: {
-    backgroundColor: `${Colors.dark.accent}15`,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: 10,
-    marginBottom: 12,
-  },
-  linkingText: {
-    fontSize: 13,
-    color: Colors.dark.accent,
-    fontWeight: '500' as const,
-  },
+  // --- Modals ---
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.7)',
@@ -1249,23 +1337,35 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.dark.cardBorder,
   },
+  linkingInfo: {
+    backgroundColor: `${Colors.dark.accent}15`,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    marginBottom: 12,
+  },
+  linkingText: {
+    fontSize: 13,
+    color: Colors.dark.accent,
+    fontWeight: '500' as const,
+  },
   techniquesList: {
     marginTop: 8,
   },
   techniqueItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 12,
+    marginBottom: 10,
     backgroundColor: Colors.dark.surfaceLight,
     borderRadius: 14,
     overflow: 'hidden',
   },
   techniqueItemDisabled: {
-    opacity: 0.5,
+    opacity: 0.45,
   },
   techniqueColorBar: {
     width: 4,
-    height: '100%',
+    alignSelf: 'stretch',
   },
   techniqueContent: {
     flex: 1,
@@ -1273,13 +1373,13 @@ const styles = StyleSheet.create({
   },
   techniqueName: {
     fontSize: 15,
-    fontWeight: '500' as const,
+    fontWeight: '600' as const,
     color: Colors.dark.text,
   },
   techniqueMetaRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 6,
+    marginTop: 5,
     gap: 10,
   },
   techniqueCategory: {
@@ -1287,7 +1387,7 @@ const styles = StyleSheet.create({
     color: Colors.dark.textMuted,
     textTransform: 'capitalize',
   },
-  levelBadge: {
+  levelTag: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 8,
@@ -1295,18 +1395,18 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     gap: 4,
   },
-  levelDot: {
+  levelTagDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
   },
-  levelText: {
+  levelTagText: {
     fontSize: 10,
     fontWeight: '600' as const,
     textTransform: 'capitalize',
   },
-  addedBadge: {
-    fontSize: 12,
+  addedTag: {
+    fontSize: 11,
     color: Colors.dark.textMuted,
     fontStyle: 'italic',
     marginRight: 14,
