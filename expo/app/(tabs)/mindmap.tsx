@@ -16,17 +16,12 @@ import {
   Dimensions,
   Alert,
   Platform,
-  PanResponder,
-  type PanResponderInstance,
-  type GestureResponderEvent,
-  type PanResponderGestureState,
 } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
-import Svg, { Path, Polygon, Text as SvgText } from 'react-native-svg';
 import {
   Plus,
-  Network,
   Trash2,
   X,
   ChevronRight,
@@ -123,57 +118,113 @@ const CONNECTION_STYLE_COLORS: Record<ConnectionStyle, string> = {
   danger: Colors.dark.error,
 };
 
-// ---- Bezier helpers ----
-function getNodeEdgePoints(node: MindmapNode): { cx: number; cy: number; top: number; bottom: number } {
-  const shape = categoryToShape(node.category);
-  const geom = shapeToGeom(shape);
-  return {
-    cx: node.x,
-    cy: node.y,
-    top: node.y - geom.h / 2,
-    bottom: node.y + geom.h / 2,
-  };
-}
+// ============================================================
+// CONNECTOR LINE (View-based, no SVG)
+// ============================================================
+const ConnectorLine = React.memo(function ConnectorLine({
+  fromX,
+  fromY,
+  toX,
+  toY,
+  color,
+  connStyle,
+  label,
+}: {
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  color: string;
+  connStyle?: ConnectionStyle;
+  label?: string;
+}) {
+  const dx = toX - fromX;
+  const dy = toY - fromY;
+  const length = Math.sqrt(dx * dx + dy * dy);
+  const angle = Math.atan2(dy, dx) * (180 / Math.PI);
+  const midX = (fromX + toX) / 2;
+  const midY = (fromY + toY) / 2;
 
-function getBezierPath(
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-): string {
-  const dy = y2 - y1;
-  const cp = Math.max(Math.abs(dy) * 0.5, 60);
-  return `M ${x1} ${y1} C ${x1} ${y1 + cp}, ${x2} ${y2 - cp}, ${x2} ${y2}`;
-}
+  if (length < 1) return null;
 
-function getBezierMidpoint(
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-): { x: number; y: number } {
-  const dy = y2 - y1;
-  const cp = Math.max(Math.abs(dy) * 0.5, 60);
-  const cp1y = y1 + cp;
-  const cp2y = y2 - cp;
-  const t = 0.5;
-  const mt = 1 - t;
-  return {
-    x: mt * mt * mt * x1 + 3 * mt * mt * t * x1 + 3 * mt * t * t * x2 + t * t * t * x2,
-    y: mt * mt * mt * y1 + 3 * mt * mt * t * cp1y + 3 * mt * t * t * cp2y + t * t * t * y2,
-  };
-}
+  const isDashed = connStyle === 'dashed';
+  const isGlowing = connStyle === 'glowing';
+  const h = isGlowing ? 3 : 2;
+  const opacity = isGlowing ? 0.9 : 0.5;
 
-// ---- Hexagon points for escape nodes ----
-function hexPoints(size: number): string {
-  const r = size / 2;
-  const pts: string[] = [];
-  for (let i = 0; i < 6; i++) {
-    const angle = (Math.PI / 3) * i - Math.PI / 6;
-    pts.push(`${r + r * Math.cos(angle)},${r + r * Math.sin(angle)}`);
-  }
-  return pts.join(' ');
-}
+  return (
+    <>
+      <View
+        style={{
+          position: 'absolute',
+          left: fromX,
+          top: fromY - h / 2,
+          width: length,
+          height: h,
+          backgroundColor: color,
+          opacity,
+          transformOrigin: 'left center',
+          transform: [{ rotate: `${angle}deg` }],
+          borderRadius: h / 2,
+        }}
+      />
+      {isDashed && (
+        <View
+          style={{
+            position: 'absolute',
+            left: fromX,
+            top: fromY - h / 2,
+            width: length,
+            height: h,
+            transformOrigin: 'left center',
+            transform: [{ rotate: `${angle}deg` }],
+            flexDirection: 'row',
+            overflow: 'hidden',
+          }}
+          pointerEvents="none"
+        >
+          {Array.from({ length: Math.floor(length / 14) }).map((_, i) => (
+            <View
+              key={i}
+              style={{
+                width: 8,
+                height: h,
+                backgroundColor: color,
+                opacity,
+                borderRadius: h / 2,
+                marginRight: 6,
+              }}
+            />
+          ))}
+        </View>
+      )}
+      {label ? (
+        <View
+          style={{
+            position: 'absolute',
+            left: midX - 50,
+            top: midY - 18,
+            width: 100,
+          }}
+          pointerEvents="none"
+        >
+          <Text
+            style={{
+              fontSize: 9,
+              color,
+              textAlign: 'center',
+              fontWeight: '700',
+              opacity: 0.85,
+            }}
+            numberOfLines={1}
+          >
+            {label}
+          </Text>
+        </View>
+      ) : null}
+    </>
+  );
+});
 
 // ============================================================
 // MAIN COMPONENT
@@ -188,7 +239,7 @@ export default function MindmapScreen() {
     updateNodePosition,
     removeNodeFromStrategy,
   } = useApp();
-  const { t, rtl } = useLanguage();
+  const { t } = useLanguage();
   const router = useRouter();
 
   // ---- Strategy selection ----
@@ -207,9 +258,8 @@ export default function MindmapScreen() {
   // ---- Drag state (ref-based for synchronous access, tick for re-renders) ----
   const dragOffsets = useRef<Record<string, { x: number; y: number }>>({});
   const [, setDragTick] = useState(0);
-  const activeDragNodeId = useRef<string | null>(null);
-  const dragStart = useRef({ gx: 0, gy: 0, nx: 0, ny: 0 });
-  const panStart = useRef({ x: 0, y: 0 });
+  const dragActiveRef = useRef<string | null>(null);
+  const dragStartRef = useRef({ x: 0, y: 0 });
 
   // ---- Refs to avoid stale closures ----
   const viewOffsetRef = useRef(viewOffset);
@@ -220,6 +270,8 @@ export default function MindmapScreen() {
   selectedNodeRef.current = selectedNodeId;
   const focusModeRef = useRef(focusMode);
   focusModeRef.current = focusMode;
+  const updateNodePosRef = useRef(updateNodePosition);
+  updateNodePosRef.current = updateNodePosition;
 
   // ---- Current strategy ----
   const currentStrategy = useMemo(() => {
@@ -234,7 +286,7 @@ export default function MindmapScreen() {
 
   // ---- Focus mode: filter visible nodes & connections ----
   const { visibleNodes, visibleConnections } = useMemo(() => {
-    if (!currentStrategy) return { visibleNodes: [], visibleConnections: [] };
+    if (!currentStrategy) return { visibleNodes: [] as MindmapNode[], visibleConnections: [] as MindmapConnection[] };
     if (!focusMode || !selectedNodeId) {
       return {
         visibleNodes: currentStrategy.nodes,
@@ -250,17 +302,20 @@ export default function MindmapScreen() {
     return {
       visibleNodes: currentStrategy.nodes.filter((n) => connectedIds.has(n.id)),
       visibleConnections: currentStrategy.connections.filter(
-        (c) => connectedIds.has(c.fromNodeId) && connectedIds.has(c.toNodeId)
+        (c) => connectedIds.has(c.fromNodeId) && connectedIds.has(c.toNodeId),
       ),
     };
   }, [currentStrategy, focusMode, selectedNodeId]);
 
-  // ---- Get a node's live position (drag offset overrides stored pos) ----
-  const getNodePos = useCallback((node: MindmapNode): { x: number; y: number } => {
-    const d = dragOffsets.current[node.id];
-    if (d) return d;
-    return { x: node.x, y: node.y };
-  }, []);
+  // ---- Get a node's live position ----
+  const getNodePos = useCallback(
+    (node: MindmapNode): { x: number; y: number } => {
+      const d = dragOffsets.current[node.id];
+      if (d) return d;
+      return { x: node.x, y: node.y };
+    },
+    [],
+  );
 
   // ---- Get node level color ----
   const getNodeLevelColor = useCallback(
@@ -269,7 +324,7 @@ export default function MindmapScreen() {
       if (tech?.level) return LEVEL_COLORS[tech.level] ?? LEVEL_COLORS.beginner;
       return LEVEL_COLORS.beginner;
     },
-    [techniques]
+    [techniques],
   );
 
   // ---- Can create node? ----
@@ -278,6 +333,88 @@ export default function MindmapScreen() {
     if (currentStrategy.nodes.length === 0) return true;
     return selectedNodeId !== null;
   }, [currentStrategy, selectedNodeId]);
+
+  // ============================================================
+  // GESTURE: Canvas pan
+  // ============================================================
+  const canvasPanGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .minDistance(10)
+        .onStart(() => {
+          panStartRef.current = { x: viewOffsetRef.current.x, y: viewOffsetRef.current.y };
+        })
+        .onUpdate((e) => {
+          const s = scaleRef.current;
+          setViewOffset({
+            x: panStartRef.current.x - e.translationX / s,
+            y: panStartRef.current.y - e.translationY / s,
+          });
+        }),
+    [],
+  );
+
+  const panStartRef = useRef({ x: 0, y: 0 });
+
+  // ============================================================
+  // GESTURE: Node drag (cached per node ID)
+  // ============================================================
+  const nodeGestureCache = useRef<Map<string, ReturnType<typeof Gesture.Pan>>>(new Map());
+
+  const getNodeGesture = useCallback((nodeId: string): ReturnType<typeof Gesture.Pan> => {
+    const existing = nodeGestureCache.current.get(nodeId);
+    if (existing) return existing;
+
+    const g = Gesture.Pan()
+      .minDistance(8)
+      .onStart(() => {
+        const strat = strategyRef.current;
+        const node = strat?.nodes.find((n) => n.id === nodeId);
+        if (!node) return;
+        const cur = dragOffsets.current[nodeId] ?? { x: node.x, y: node.y };
+        dragStartRef.current = { x: cur.x, y: cur.y };
+        dragActiveRef.current = nodeId;
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      })
+      .onUpdate((e) => {
+        if (dragActiveRef.current !== nodeId) return;
+        dragOffsets.current[nodeId] = {
+          x: dragStartRef.current.x + e.translationX / scaleRef.current,
+          y: dragStartRef.current.y + e.translationY / scaleRef.current,
+        };
+        setDragTick((t) => t + 1);
+      })
+      .onEnd(() => {
+        const pos = dragOffsets.current[nodeId];
+        const strat = strategyRef.current;
+        if (pos && strat) {
+          updateNodePosRef.current(strat.id, nodeId, pos.x, pos.y);
+        }
+        delete dragOffsets.current[nodeId];
+        setDragTick((t) => t + 1);
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      })
+      .onFinalize(() => {
+        if (dragActiveRef.current === nodeId) {
+          dragActiveRef.current = null;
+        }
+      });
+
+    nodeGestureCache.current.set(nodeId, g);
+    return g;
+  }, []);
+
+  // Clean up stale gesture cache entries when strategy changes
+  useEffect(() => {
+    if (!currentStrategy) {
+      nodeGestureCache.current.clear();
+      return;
+    }
+    const ids = new Set(currentStrategy.nodes.map((n) => n.id));
+    for (const key of nodeGestureCache.current.keys()) {
+      if (!ids.has(key)) nodeGestureCache.current.delete(key);
+    }
+  }, [currentStrategy]);
 
   // ============================================================
   // ZOOM
@@ -316,6 +453,7 @@ export default function MindmapScreen() {
     setViewOffset({ x: 0, y: 0 });
     setFocusMode(false);
     dragOffsets.current = {};
+    nodeGestureCache.current.clear();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   }, [newStrategyName, newStrategyDesc, createStrategy]);
 
@@ -332,27 +470,25 @@ export default function MindmapScreen() {
               setSelectedStrategyId(null);
               setSelectedNodeId(null);
               dragOffsets.current = {};
+              nodeGestureCache.current.clear();
             }
           },
         },
       ]);
     },
-    [deleteStrategy, selectedStrategyId, t]
+    [deleteStrategy, selectedStrategyId, t],
   );
 
   // ============================================================
   // NODE SELECTION
   // ============================================================
-  const handleNodeSelect = useCallback(
-    (nodeId: string) => {
-      setSelectedNodeId((prev) => (prev === nodeId ? null : nodeId));
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    },
-    []
-  );
+  const handleNodeSelect = useCallback((nodeId: string) => {
+    setSelectedNodeId((prev) => (prev === nodeId ? null : nodeId));
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  }, []);
 
   // ============================================================
-  // ADD NODE (atomic: nodes + connections in one updateStrategy call)
+  // ADD NODE
   // ============================================================
   const handleAddNode = useCallback(
     (technique: Technique) => {
@@ -367,7 +503,6 @@ export default function MindmapScreen() {
       const parentId = selectedNodeRef.current;
       const nodeId = `n_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-      // Calculate position
       let nx: number;
       let ny: number;
       if (strat.nodes.length === 0) {
@@ -422,7 +557,7 @@ export default function MindmapScreen() {
       setShowAddNodeModal(false);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     },
-    [updateStrategy]
+    [updateStrategy],
   );
 
   // ============================================================
@@ -444,122 +579,8 @@ export default function MindmapScreen() {
         },
       ]);
     },
-    [currentStrategy, removeNodeFromStrategy]
+    [currentStrategy, removeNodeFromStrategy],
   );
-
-  // ============================================================
-  // CANVAS PAN RESPONDER
-  // ============================================================
-  const canvasPanResponder = useRef<PanResponderInstance | null>(null);
-
-  if (!canvasPanResponder.current) {
-    canvasPanResponder.current = PanResponder.create({
-      onStartShouldSetPanResponder: () => false,
-      onMoveShouldSetPanResponder: (_, gs) =>
-        Math.abs(gs.dx) > 4 || Math.abs(gs.dy) > 4,
-      onMoveShouldSetPanResponderCapture: () => false,
-      onPanResponderGrant: () => {
-        panStart.current = { x: viewOffsetRef.current.x, y: viewOffsetRef.current.y };
-      },
-      onPanResponderMove: (_, gs) => {
-        const s = scaleRef.current;
-        setViewOffset({
-          x: panStart.current.x - gs.dx / s,
-          y: panStart.current.y - gs.dy / s,
-        });
-      },
-      onPanResponderRelease: () => {},
-    });
-  }
-
-  // ============================================================
-  // NODE DRAG: create PanResponder per node via ref cache
-  // ============================================================
-  const nodeResponders = useRef<Record<string, PanResponderInstance>>({});
-
-  const getNodePanResponder = useCallback(
-    (nodeId: string, nodeX: number, nodeY: number): PanResponderInstance => {
-      if (nodeResponders.current[nodeId]) return nodeResponders.current[nodeId];
-
-      const pr = PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onStartShouldSetPanResponderCapture: () => true,
-        onMoveShouldSetPanResponder: (_, gs) =>
-          Math.abs(gs.dx) > 2 || Math.abs(gs.dy) > 2,
-        onMoveShouldSetPanResponderCapture: (_, gs) =>
-          Math.abs(gs.dx) > 2 || Math.abs(gs.dy) > 2,
-        onShouldBlockNativeResponder: () => true,
-
-        onPanResponderGrant: (evt: GestureResponderEvent) => {
-          const s = scaleRef.current;
-          const vo = viewOffsetRef.current;
-          // Convert touch location to canvas coordinates
-          const touchX = evt.nativeEvent.locationX;
-          const touchY = evt.nativeEvent.locationY;
-
-          // current visual position
-          const cur = dragOffsets.current[nodeId] ?? { x: nodeX, y: nodeY };
-
-          dragStart.current = {
-            gx: touchX,
-            gy: touchY,
-            nx: cur.x,
-            ny: cur.y,
-          };
-          activeDragNodeId.current = nodeId;
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        },
-
-        onPanResponderMove: (_, gs: PanResponderGestureState) => {
-          const s = scaleRef.current;
-          const newX = dragStart.current.nx + gs.dx / s;
-          const newY = dragStart.current.ny + gs.dy / s;
-          dragOffsets.current[nodeId] = { x: newX, y: newY };
-          setDragTick((t) => t + 1);
-        },
-
-        onPanResponderRelease: () => {
-          const pos = dragOffsets.current[nodeId];
-          if (pos) {
-            const strat = strategyRef.current;
-            if (strat) {
-              updateNodePosition(strat.id, nodeId, pos.x, pos.y);
-            }
-          }
-          delete dragOffsets.current[nodeId];
-          setDragTick((t) => t + 1);
-          activeDragNodeId.current = null;
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        },
-
-        onPanResponderTerminate: () => {
-          const pos = dragOffsets.current[nodeId];
-          if (pos) {
-            const strat = strategyRef.current;
-            if (strat) {
-              updateNodePosition(strat.id, nodeId, pos.x, pos.y);
-            }
-          }
-          delete dragOffsets.current[nodeId];
-          setDragTick((t) => t + 1);
-          activeDragNodeId.current = null;
-        },
-      });
-
-      nodeResponders.current[nodeId] = pr;
-      return pr;
-    },
-    [updateNodePosition]
-  );
-
-  // Clean up stale responders when nodes are removed
-  useEffect(() => {
-    if (!currentStrategy) return;
-    const ids = new Set(currentStrategy.nodes.map((n) => n.id));
-    for (const key of Object.keys(nodeResponders.current)) {
-      if (!ids.has(key)) delete nodeResponders.current[key];
-    }
-  }, [currentStrategy]);
 
   // ============================================================
   // TOGGLE FOCUS MODE
@@ -567,7 +588,6 @@ export default function MindmapScreen() {
   const handleToggleFocus = useCallback(() => {
     setFocusMode((prev) => !prev);
     if (!focusMode && selectedNodeId && currentStrategy) {
-      // Center viewport on selected node
       const node = currentStrategy.nodes.find((n) => n.id === selectedNodeId);
       if (node) {
         setScale(1.2);
@@ -581,7 +601,7 @@ export default function MindmapScreen() {
   }, [focusMode, selectedNodeId, currentStrategy]);
 
   // ============================================================
-  // RENDER: Node view (shape by category)
+  // RENDER: Node view
   // ============================================================
   const renderNode = useCallback(
     (node: MindmapNode) => {
@@ -590,17 +610,161 @@ export default function MindmapScreen() {
       const isSelected = selectedNodeId === node.id;
       const shape = categoryToShape(node.category);
       const geom = shapeToGeom(shape);
-      const faded =
-        focusMode && selectedNodeId !== null && selectedNodeId !== node.id;
-      const opacity = faded ? 0.15 : 1;
-
-      const panResponder = getNodePanResponder(node.id, node.x, node.y);
+      const faded = focusMode && selectedNodeId !== null && selectedNodeId !== node.id;
+      const opacity = faded ? 0.12 : 1;
 
       const borderColor = isSelected ? Colors.dark.accent : levelColor;
-      const bgColor = isSelected
-        ? `${Colors.dark.accent}25`
-        : `${levelColor}18`;
-      const shadowColor = isSelected ? Colors.dark.accent : levelColor;
+      const bgColor = isSelected ? `${Colors.dark.accent}25` : `${levelColor}18`;
+
+      const nodeGesture = getNodeGesture(node.id);
+
+      const nodeContent = (
+        <TouchableOpacity
+          activeOpacity={0.8}
+          onPress={() => handleNodeSelect(node.id)}
+          style={{ width: geom.w, height: geom.h }}
+        >
+          {/* ---- Position (rounded rect) ---- */}
+          {shape === 'position' && (
+            <View
+              style={[
+                styles.positionNode,
+                {
+                  borderColor,
+                  backgroundColor: bgColor,
+                  width: geom.w,
+                  height: geom.h,
+                  borderRadius: geom.borderRadius,
+                },
+              ]}
+            >
+              <View style={styles.nodeIconRow}>
+                <Target size={14} color={borderColor} />
+                {node.isAGame && (
+                  <View style={styles.aGameBadge}>
+                    <Text style={styles.aGameText}>A</Text>
+                  </View>
+                )}
+              </View>
+              <Text
+                style={styles.nodeLabel}
+                numberOfLines={2}
+                adjustsFontSizeToFit
+                minimumFontScale={0.55}
+              >
+                {node.label}
+              </Text>
+            </View>
+          )}
+
+          {/* ---- Submission (circle) ---- */}
+          {shape === 'submission' && (
+            <View
+              style={[
+                styles.submissionNode,
+                {
+                  borderColor,
+                  backgroundColor: bgColor,
+                  width: geom.w,
+                  height: geom.h,
+                  borderRadius: geom.borderRadius,
+                },
+              ]}
+            >
+              <Zap size={16} color={borderColor} />
+              <Text
+                style={styles.nodeLabel}
+                numberOfLines={2}
+                adjustsFontSizeToFit
+                minimumFontScale={0.5}
+              >
+                {node.label}
+              </Text>
+            </View>
+          )}
+
+          {/* ---- Sweep (diamond) ---- */}
+          {shape === 'sweep' && (
+            <View
+              style={[
+                styles.sweepNode,
+                {
+                  borderColor,
+                  backgroundColor: bgColor,
+                  width: geom.w,
+                  height: geom.h,
+                  borderRadius: geom.borderRadius,
+                },
+              ]}
+            >
+              <View style={styles.diamondInner}>
+                <ArrowUpCircle size={16} color={borderColor} />
+                <Text
+                  style={styles.nodeLabelSmall}
+                  numberOfLines={2}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.45}
+                >
+                  {node.label}
+                </Text>
+              </View>
+            </View>
+          )}
+
+          {/* ---- Escape (hexagon) ---- */}
+          {shape === 'escape' && (
+            <View style={[styles.escapeWrapper, { width: geom.w, height: geom.h }]}>
+              <View
+                style={[
+                  styles.hexagonShape,
+                  {
+                    width: geom.w,
+                    height: geom.h,
+                    borderColor,
+                    backgroundColor: bgColor,
+                  },
+                ]}
+              >
+                <Shield size={16} color={borderColor} />
+                <Text
+                  style={styles.nodeLabelSmall}
+                  numberOfLines={2}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.45}
+                >
+                  {node.label}
+                </Text>
+              </View>
+            </View>
+          )}
+
+          {/* ---- Transition (pill) ---- */}
+          {shape === 'transition' && (
+            <View
+              style={[
+                styles.transitionNode,
+                {
+                  borderColor,
+                  backgroundColor: bgColor,
+                  width: geom.w,
+                  height: geom.h,
+                  borderRadius: geom.borderRadius,
+                },
+              ]}
+            >
+              <ArrowRightLeft size={12} color={borderColor} />
+              <Text
+                style={styles.nodeLabelTiny}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.5}
+              >
+                {node.label}
+              </Text>
+            </View>
+          )}
+        </TouchableOpacity>
+      );
 
       return (
         <View
@@ -613,183 +777,54 @@ export default function MindmapScreen() {
               width: geom.w,
               height: geom.h,
               opacity,
-              zIndex: isSelected ? 20 : faded ? 0 : 5,
+              zIndex: isSelected ? 100 : faded ? 0 : 5,
             },
           ]}
-          {...panResponder.panHandlers}
         >
-          <TouchableOpacity
-            activeOpacity={0.8}
-            onPress={() => handleNodeSelect(node.id)}
-            style={{ width: geom.w, height: geom.h }}
-          >
-            {/* ---- Shape: Position (rounded rect) ---- */}
-            {shape === 'position' && (
-              <View
-                style={[
-                  styles.positionNode,
-                  {
-                    borderColor,
-                    backgroundColor: bgColor,
-                    shadowColor,
-                    width: geom.w,
-                    height: geom.h,
-                    borderRadius: geom.borderRadius,
-                  },
-                ]}
-              >
-                <View style={styles.nodeIconRow}>
-                  <Target size={14} color={borderColor} />
-                  {node.isAGame && (
-                    <View style={styles.aGameBadge}>
-                      <Text style={styles.aGameText}>A</Text>
-                    </View>
-                  )}
-                </View>
-                <Text
-                  style={styles.nodeLabel}
-                  numberOfLines={2}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.55}
-                >
-                  {node.label}
-                </Text>
-              </View>
-            )}
-
-            {/* ---- Shape: Submission (circle) ---- */}
-            {shape === 'submission' && (
-              <View
-                style={[
-                  styles.submissionNode,
-                  {
-                    borderColor,
-                    backgroundColor: bgColor,
-                    shadowColor,
-                    width: geom.w,
-                    height: geom.h,
-                    borderRadius: geom.borderRadius,
-                  },
-                ]}
-              >
-                <Zap size={16} color={borderColor} />
-                <Text
-                  style={styles.nodeLabel}
-                  numberOfLines={2}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.5}
-                >
-                  {node.label}
-                </Text>
-              </View>
-            )}
-
-            {/* ---- Shape: Sweep (diamond) ---- */}
-            {shape === 'sweep' && (
-              <View
-                style={[
-                  styles.sweepNode,
-                  {
-                    borderColor,
-                    backgroundColor: bgColor,
-                    shadowColor,
-                    width: geom.w,
-                    height: geom.h,
-                    borderRadius: geom.borderRadius,
-                  },
-                ]}
-              >
-                <View style={[styles.diamondInner, { borderColor, backgroundColor: bgColor }]}>
-                  <ArrowUpCircle size={16} color={borderColor} />
-                  <Text
-                    style={styles.nodeLabelSmall}
-                    numberOfLines={2}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.45}
-                  >
-                    {node.label}
-                  </Text>
-                </View>
-              </View>
-            )}
-
-            {/* ---- Shape: Escape (hexagon) ---- */}
-            {shape === 'escape' && (
-              <View style={[styles.escapeWrapper, { width: geom.w, height: geom.h }]}>
-                <Svg width={geom.w} height={geom.h} style={StyleSheet.absoluteFill}>
-                  <Polygon
-                    points={hexPoints(geom.w)}
-                    fill={bgColor}
-                    stroke={borderColor}
-                    strokeWidth={3}
-                  />
-                </Svg>
-                <View style={styles.escapeContent}>
-                  <Shield size={16} color={borderColor} />
-                  <Text
-                    style={styles.nodeLabelSmall}
-                    numberOfLines={2}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.45}
-                  >
-                    {node.label}
-                  </Text>
-                </View>
-              </View>
-            )}
-
-            {/* ---- Shape: Transition (pill) ---- */}
-            {shape === 'transition' && (
-              <View
-                style={[
-                  styles.transitionNode,
-                  {
-                    borderColor,
-                    backgroundColor: bgColor,
-                    shadowColor,
-                    width: geom.w,
-                    height: geom.h,
-                    borderRadius: geom.borderRadius,
-                  },
-                ]}
-              >
-                <ArrowRightLeft size={12} color={borderColor} />
-                <Text
-                  style={styles.nodeLabelTiny}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.5}
-                >
-                  {node.label}
-                </Text>
-              </View>
-            )}
-          </TouchableOpacity>
-
-          {/* Selection dot */}
-          {isSelected && (
-            <View style={[styles.selectionDot, { backgroundColor: Colors.dark.accent }]} />
-          )}
+          <GestureDetector gesture={nodeGesture}>
+            <View>
+              {nodeContent}
+              {/* Selection indicator */}
+              {isSelected && (
+                <View
+                  style={[
+                    styles.selectionRing,
+                    {
+                      width: geom.w + 8,
+                      height: geom.h + 8,
+                      borderRadius:
+                        shape === 'submission'
+                          ? geom.borderRadius + 4
+                          : geom.borderRadius + 4,
+                      borderColor: Colors.dark.accent,
+                    },
+                  ]}
+                />
+              )}
+            </View>
+          </GestureDetector>
         </View>
       );
     },
-    [getNodePos, getNodeLevelColor, selectedNodeId, focusMode, getNodePanResponder, handleNodeSelect]
+    [
+      getNodePos,
+      getNodeLevelColor,
+      selectedNodeId,
+      focusMode,
+      getNodeGesture,
+      handleNodeSelect,
+    ],
   );
 
   // ============================================================
-  // RENDER: Connections (SVG layer)
+  // RENDER: Connections (View-based lines, no SVG)
   // ============================================================
   const renderConnections = useCallback(() => {
     if (!currentStrategy) return null;
+
     return (
-      <Svg
-        style={StyleSheet.absoluteFill}
-        width={CANVAS_SIZE}
-        height={CANVAS_SIZE}
-        pointerEvents="none"
-      >
+      <>
         {visibleConnections.map((conn) => {
-          if (!currentStrategy) return null;
           const from = currentStrategy.nodes.find((n) => n.id === conn.fromNodeId);
           const to = currentStrategy.nodes.find((n) => n.id === conn.toNodeId);
           if (!from || !to) return null;
@@ -802,44 +837,24 @@ export default function MindmapScreen() {
 
           const startY = fp.y + fromGeom.h / 2;
           const endY = tp.y - toGeom.h / 2;
-          const path = getBezierPath(fp.x, startY, tp.x, endY);
 
-          const style: ConnectionStyle = conn.style ?? 'solid';
-          const strokeColor = CONNECTION_STYLE_COLORS[style];
-          const dashArray = style === 'dashed' ? '8,6' : undefined;
-          const strokeWidth = style === 'glowing' ? 3 : 2;
-          const opacity = style === 'glowing' ? 0.9 : 0.5;
-
-          const mid = getBezierMidpoint(fp.x, startY, tp.x, endY);
+          const connStyle: ConnectionStyle = conn.style ?? 'solid';
+          const color = CONNECTION_STYLE_COLORS[connStyle];
 
           return (
-            <React.Fragment key={conn.id}>
-              <Path
-                d={path}
-                stroke={strokeColor}
-                strokeWidth={strokeWidth}
-                strokeDasharray={dashArray}
-                strokeLinecap="round"
-                fill="none"
-                opacity={opacity}
-              />
-              {conn.label ? (
-                <SvgText
-                  x={mid.x}
-                  y={mid.y - 6}
-                  fill={strokeColor}
-                  fontSize={10}
-                  fontWeight="600"
-                  textAnchor="middle"
-                  opacity={0.85}
-                >
-                  {conn.label}
-                </SvgText>
-              ) : null}
-            </React.Fragment>
+            <ConnectorLine
+              key={conn.id}
+              fromX={fp.x}
+              fromY={startY}
+              toX={tp.x}
+              toY={endY}
+              color={color}
+              connStyle={connStyle}
+              label={conn.label}
+            />
           );
         })}
-      </Svg>
+      </>
     );
   }, [currentStrategy, visibleConnections, getNodePos]);
 
@@ -897,15 +912,13 @@ export default function MindmapScreen() {
                 setViewOffset({ x: 0, y: 0 });
                 setFocusMode(false);
                 dragOffsets.current = {};
+                nodeGestureCache.current.clear();
               }}
               activeOpacity={0.8}
             >
               <View style={styles.cardWrap}>
                 <LinearGradient
-                  colors={[
-                    `${Object.values(CATEGORY_COLORS)[i % 6]}12`,
-                    'transparent',
-                  ]}
+                  colors={[`${Object.values(CATEGORY_COLORS)[i % 6]}12`, 'transparent']}
                   start={{ x: 0, y: 0 }}
                   end={{ x: 1, y: 1 }}
                   style={styles.cardGrad}
@@ -914,17 +927,10 @@ export default function MindmapScreen() {
                     <View
                       style={[
                         styles.cardIcon,
-                        {
-                          backgroundColor: `${
-                            Object.values(CATEGORY_COLORS)[i % 6]
-                          }18`,
-                        },
+                        { backgroundColor: `${Object.values(CATEGORY_COLORS)[i % 6]}18` },
                       ]}
                     >
-                      <GitBranch
-                        size={22}
-                        color={Object.values(CATEGORY_COLORS)[i % 6]}
-                      />
+                      <GitBranch size={22} color={Object.values(CATEGORY_COLORS)[i % 6]} />
                     </View>
                     <View style={styles.cardInfo}>
                       <Text style={styles.cardName}>{strat.name}</Text>
@@ -987,6 +993,7 @@ export default function MindmapScreen() {
               setSelectedNodeId(null);
               setFocusMode(false);
               dragOffsets.current = {};
+              nodeGestureCache.current.clear();
             }}
             style={styles.canvasBackBtn}
           >
@@ -1005,10 +1012,7 @@ export default function MindmapScreen() {
           {/* Focus mode toggle */}
           <TouchableOpacity
             onPress={handleToggleFocus}
-            style={[
-              styles.focusBtn,
-              focusMode && styles.focusBtnActive,
-            ]}
+            style={[styles.focusBtn, focusMode && styles.focusBtnActive]}
             activeOpacity={0.7}
           >
             {focusMode ? (
@@ -1020,18 +1024,12 @@ export default function MindmapScreen() {
 
           {/* Add node button */}
           <TouchableOpacity
-            style={[
-              styles.addBtn,
-              !canCreateNode && styles.addBtnDisabled,
-            ]}
+            style={[styles.addBtn, !canCreateNode && styles.addBtnDisabled]}
             onPress={() => setShowAddNodeModal(true)}
             disabled={!canCreateNode}
             activeOpacity={0.7}
           >
-            <Plus
-              size={18}
-              color={canCreateNode ? Colors.dark.background : Colors.dark.textMuted}
-            />
+            <Plus size={18} color={canCreateNode ? Colors.dark.background : Colors.dark.textMuted} />
           </TouchableOpacity>
         </View>
 
@@ -1040,10 +1038,7 @@ export default function MindmapScreen() {
           <View style={styles.selBar}>
             <View style={styles.selBarLeft}>
               <View
-                style={[
-                  styles.selBarDot,
-                  { backgroundColor: getNodeLevelColor(selNode) },
-                ]}
+                style={[styles.selBarDot, { backgroundColor: getNodeLevelColor(selNode) }]}
               />
               <Text style={styles.selBarText} numberOfLines={1}>
                 {selNode.label}
@@ -1073,41 +1068,43 @@ export default function MindmapScreen() {
         )}
 
         {/* ---- Canvas area ---- */}
-        <View style={styles.canvasArea} {...canvasPanResponder.current!.panHandlers}>
-          {!hasNodes ? (
-            <TouchableOpacity
-              style={styles.emptyCanvas}
-              onPress={() => setShowAddNodeModal(true)}
-              activeOpacity={0.8}
-            >
-              <View style={styles.emptyCanvasInner}>
-                <Plus size={40} color={Colors.dark.accent} />
-                <Text style={styles.emptyCanvasTitle}>Start your game plan</Text>
-                <Text style={styles.emptyCanvasDesc}>
-                  Tap here to add your first technique from the vault
-                </Text>
-              </View>
-            </TouchableOpacity>
-          ) : (
-            <View style={styles.canvasViewport}>
-              <View
-                style={[
-                  styles.canvasContent,
-                  {
-                    transform: [
-                      { translateX: -viewOffset.x * scale },
-                      { translateY: -viewOffset.y * scale },
-                      { scale },
-                    ],
-                  },
-                ]}
+        <GestureDetector gesture={canvasPanGesture}>
+          <View style={styles.canvasArea}>
+            {!hasNodes ? (
+              <TouchableOpacity
+                style={styles.emptyCanvas}
+                onPress={() => setShowAddNodeModal(true)}
+                activeOpacity={0.8}
               >
-                {renderConnections()}
-                {currentStrategy.nodes.map((node) => renderNode(node))}
+                <View style={styles.emptyCanvasInner}>
+                  <Plus size={40} color={Colors.dark.accent} />
+                  <Text style={styles.emptyCanvasTitle}>Start your game plan</Text>
+                  <Text style={styles.emptyCanvasDesc}>
+                    Tap here to add your first technique from the vault
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            ) : (
+              <View style={styles.canvasViewport}>
+                <View
+                  style={[
+                    styles.canvasContent,
+                    {
+                      transform: [
+                        { translateX: -viewOffset.x * scale },
+                        { translateY: -viewOffset.y * scale },
+                        { scale },
+                      ],
+                    },
+                  ]}
+                >
+                  {renderConnections()}
+                  {currentStrategy.nodes.map((node) => renderNode(node))}
+                </View>
               </View>
-            </View>
-          )}
-        </View>
+            )}
+          </View>
+        </GestureDetector>
 
         {/* ---- Zoom controls ---- */}
         {hasNodes && (
@@ -1140,12 +1137,7 @@ export default function MindmapScreen() {
             <View style={styles.legendRow}>
               {(['beginner', 'intermediate', 'pro'] as const).map((lvl) => (
                 <View key={lvl} style={styles.legendItem}>
-                  <View
-                    style={[
-                      styles.legendDot,
-                      { backgroundColor: LEVEL_COLORS[lvl] },
-                    ]}
-                  />
+                  <View style={[styles.legendDot, { backgroundColor: LEVEL_COLORS[lvl] }]} />
                   <Text style={styles.legendText}>{lvl}</Text>
                 </View>
               ))}
@@ -1157,7 +1149,7 @@ export default function MindmapScreen() {
   };
 
   // ============================================================
-  // RENDER: Bottom panel (node details)
+  // RENDER: Bottom panel
   // ============================================================
   const renderBottomPanel = () => {
     if (!currentStrategy || !selectedNodeId) return null;
@@ -1176,26 +1168,12 @@ export default function MindmapScreen() {
               <Text style={styles.bpName}>{node.label}</Text>
               <View style={styles.bpTags}>
                 <View style={[styles.bpTag, { backgroundColor: `${catColor}20` }]}>
-                  <Text style={[styles.bpTagText, { color: catColor }]}>
-                    {node.category}
-                  </Text>
+                  <Text style={[styles.bpTagText, { color: catColor }]}>{node.category}</Text>
                 </View>
                 {tech?.level && (
-                  <View
-                    style={[
-                      styles.bpTag,
-                      { backgroundColor: `${levelColor}20` },
-                    ]}
-                  >
-                    <View
-                      style={[
-                        styles.bpTagDot,
-                        { backgroundColor: levelColor },
-                      ]}
-                    />
-                    <Text style={[styles.bpTagText, { color: levelColor }]}>
-                      {tech.level}
-                    </Text>
+                  <View style={[styles.bpTag, { backgroundColor: `${levelColor}20` }]}>
+                    <View style={[styles.bpTagDot, { backgroundColor: levelColor }]} />
+                    <Text style={[styles.bpTagText, { color: levelColor }]}>{tech.level}</Text>
                   </View>
                 )}
               </View>
@@ -1255,10 +1233,7 @@ export default function MindmapScreen() {
             multiline
             numberOfLines={3}
           />
-          <TouchableOpacity
-            style={styles.modalSubmit}
-            onPress={handleCreateStrategy}
-          >
+          <TouchableOpacity style={styles.modalSubmit} onPress={handleCreateStrategy}>
             <LinearGradient
               colors={[Colors.dark.accent, Colors.dark.gradient.end]}
               start={{ x: 0, y: 0 }}
@@ -1294,17 +1269,13 @@ export default function MindmapScreen() {
             </View>
           )}
 
-          <ScrollView
-            style={styles.techScroll}
-            showsVerticalScrollIndicator={false}
-          >
+          <ScrollView style={styles.techScroll} showsVerticalScrollIndicator={false}>
             {techniques.length === 0 ? (
               <View style={styles.noTech}>
                 <Layers size={40} color={Colors.dark.textMuted} />
                 <Text style={styles.noTechTitle}>No techniques in vault</Text>
                 <Text style={styles.noTechDesc}>
-                  Add techniques to your vault first, then come back to build your
-                  game plan.
+                  Add techniques to your vault first, then come back to build your game plan.
                 </Text>
                 <TouchableOpacity
                   style={styles.goVaultBtn}
@@ -1319,58 +1290,36 @@ export default function MindmapScreen() {
             ) : (
               techniques.map((tech) => {
                 const isAdded = currentStrategy?.nodes.some(
-                  (n) => n.techniqueId === tech.id
+                  (n) => n.techniqueId === tech.id,
                 );
                 const catColor = CATEGORY_COLORS[tech.category];
-                const lvlColor =
-                  LEVEL_COLORS[tech.level] ?? LEVEL_COLORS.beginner;
+                const lvlColor = LEVEL_COLORS[tech.level] ?? LEVEL_COLORS.beginner;
                 return (
                   <TouchableOpacity
                     key={tech.id}
-                    style={[
-                      styles.techItem,
-                      isAdded && styles.techItemDisabled,
-                    ]}
+                    style={[styles.techItem, isAdded && styles.techItemDisabled]}
                     onPress={() => !isAdded && handleAddNode(tech)}
                     disabled={isAdded}
                     activeOpacity={0.7}
                   >
-                    <View
-                      style={[
-                        styles.techColorBar,
-                        { backgroundColor: catColor },
-                      ]}
-                    />
+                    <View style={[styles.techColorBar, { backgroundColor: catColor }]} />
                     <View style={styles.techContent}>
                       <Text style={styles.techName}>{tech.name}</Text>
                       <View style={styles.techMeta}>
                         <Text style={styles.techCat}>{tech.category}</Text>
                         <View
-                          style={[
-                            styles.techLevel,
-                            { backgroundColor: `${lvlColor}20` },
-                          ]}
+                          style={[styles.techLevel, { backgroundColor: `${lvlColor}20` }]}
                         >
                           <View
-                            style={[
-                              styles.techLevelDot,
-                              { backgroundColor: lvlColor },
-                            ]}
+                            style={[styles.techLevelDot, { backgroundColor: lvlColor }]}
                           />
-                          <Text
-                            style={[
-                              styles.techLevelText,
-                              { color: lvlColor },
-                            ]}
-                          >
+                          <Text style={[styles.techLevelText, { color: lvlColor }]}>
                             {tech.level}
                           </Text>
                         </View>
                       </View>
                     </View>
-                    {isAdded && (
-                      <Text style={styles.addedLabel}>Added</Text>
-                    )}
+                    {isAdded && <Text style={styles.addedLabel}>Added</Text>}
                   </TouchableOpacity>
                 );
               })
@@ -1856,6 +1805,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  selectionRing: {
+    position: 'absolute',
+    top: -4,
+    left: -4,
+    borderWidth: 3,
+    borderRadius: 22,
+  },
   nodeLabel: {
     fontSize: 10,
     fontWeight: '700' as const,
@@ -1924,7 +1880,7 @@ const styles = StyleSheet.create({
     gap: 3,
   },
 
-  // Sweep node (diamond via rotation)
+  // Sweep node (diamond)
   sweepNode: {
     alignItems: 'center',
     justifyContent: 'center',
@@ -1944,16 +1900,19 @@ const styles = StyleSheet.create({
     height: '100%',
   },
 
-  // Escape node (hexagon via SVG)
+  // Escape node (hexagon using CSS clipPath via View rotation hack)
   escapeWrapper: {
     alignItems: 'center',
     justifyContent: 'center',
   },
-  escapeContent: {
+  hexagonShape: {
     alignItems: 'center',
     justifyContent: 'center',
+    borderWidth: 3,
+    borderRadius: 20,
     gap: 2,
-    zIndex: 1,
+    transform: [{ rotate: '30deg' }],
+    overflow: 'hidden',
   },
 
   // Transition node (pill)
@@ -1968,16 +1927,6 @@ const styles = StyleSheet.create({
     elevation: 3,
     paddingHorizontal: 10,
     gap: 5,
-  },
-
-  selectionDot: {
-    position: 'absolute',
-    bottom: -6,
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    borderWidth: 2,
-    borderColor: Colors.dark.background,
   },
 
   // ---- Modals ----
