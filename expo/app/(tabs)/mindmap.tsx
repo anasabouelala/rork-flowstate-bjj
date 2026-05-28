@@ -1,4 +1,10 @@
-import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react';
+import React, {
+  useState,
+  useCallback,
+  useMemo,
+  useRef,
+  useEffect,
+} from 'react';
 import {
   View,
   Text,
@@ -12,10 +18,12 @@ import {
   Platform,
   PanResponder,
   type PanResponderInstance,
+  type GestureResponderEvent,
+  type PanResponderGestureState,
 } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
-import Svg, { Path } from 'react-native-svg';
+import Svg, { Path, Polygon, Text as SvgText } from 'react-native-svg';
 import {
   Plus,
   Network,
@@ -26,18 +34,73 @@ import {
   ZoomIn,
   ZoomOut,
   Maximize,
+  Eye,
+  EyeOff,
+  Target,
+  Zap,
+  ArrowUpCircle,
+  Shield,
+  ArrowRightLeft,
+  GitBranch,
 } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 import Colors from '@/constants/colors';
 import { useApp } from '@/context/AppContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { useRouter } from 'expo-router';
-import { Strategy, Technique, MindmapNode, TechniqueCategory } from '@/types';
+import {
+  Strategy,
+  Technique,
+  MindmapNode,
+  TechniqueCategory,
+  MindmapConnection,
+  ConnectionStyle,
+} from '@/types';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
-const NODE_SIZE = 96;
 const CANVAS_SIZE = 4000;
 
+// ---- Node geometry by category ----
+type NodeShape = 'position' | 'submission' | 'sweep' | 'escape' | 'transition';
+
+function categoryToShape(cat: TechniqueCategory): NodeShape {
+  switch (cat) {
+    case 'guard':
+    case 'passing':
+      return 'position';
+    case 'submission':
+      return 'submission';
+    case 'sweep':
+      return 'sweep';
+    case 'escape':
+      return 'escape';
+    case 'takedown':
+      return 'transition';
+  }
+}
+
+interface NodeGeom {
+  w: number;
+  h: number;
+  borderRadius: number;
+}
+
+function shapeToGeom(shape: NodeShape): NodeGeom {
+  switch (shape) {
+    case 'position':
+      return { w: 140, h: 76, borderRadius: 18 };
+    case 'submission':
+      return { w: 96, h: 96, borderRadius: 48 };
+    case 'sweep':
+      return { w: 90, h: 90, borderRadius: 14 };
+    case 'escape':
+      return { w: 100, h: 100, borderRadius: 0 };
+    case 'transition':
+      return { w: 110, h: 44, borderRadius: 22 };
+  }
+}
+
+// ---- Colors ----
 const CATEGORY_COLORS: Record<TechniqueCategory, string> = {
   guard: Colors.dark.accent,
   passing: Colors.dark.accentGreen,
@@ -53,104 +116,222 @@ const LEVEL_COLORS: Record<string, string> = {
   pro: '#E91E63',
 };
 
+const CONNECTION_STYLE_COLORS: Record<ConnectionStyle, string> = {
+  solid: Colors.dark.accent,
+  dashed: Colors.dark.textMuted,
+  glowing: '#FFD700',
+  danger: Colors.dark.error,
+};
+
+// ---- Bezier helpers ----
+function getNodeEdgePoints(node: MindmapNode): { cx: number; cy: number; top: number; bottom: number } {
+  const shape = categoryToShape(node.category);
+  const geom = shapeToGeom(shape);
+  return {
+    cx: node.x,
+    cy: node.y,
+    top: node.y - geom.h / 2,
+    bottom: node.y + geom.h / 2,
+  };
+}
+
+function getBezierPath(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): string {
+  const dy = y2 - y1;
+  const cp = Math.max(Math.abs(dy) * 0.5, 60);
+  return `M ${x1} ${y1} C ${x1} ${y1 + cp}, ${x2} ${y2 - cp}, ${x2} ${y2}`;
+}
+
+function getBezierMidpoint(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): { x: number; y: number } {
+  const dy = y2 - y1;
+  const cp = Math.max(Math.abs(dy) * 0.5, 60);
+  const cp1y = y1 + cp;
+  const cp2y = y2 - cp;
+  const t = 0.5;
+  const mt = 1 - t;
+  return {
+    x: mt * mt * mt * x1 + 3 * mt * mt * t * x1 + 3 * mt * t * t * x2 + t * t * t * x2,
+    y: mt * mt * mt * y1 + 3 * mt * mt * t * cp1y + 3 * mt * t * t * cp2y + t * t * t * y2,
+  };
+}
+
+// ---- Hexagon points for escape nodes ----
+function hexPoints(size: number): string {
+  const r = size / 2;
+  const pts: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    const angle = (Math.PI / 3) * i - Math.PI / 6;
+    pts.push(`${r + r * Math.cos(angle)},${r + r * Math.sin(angle)}`);
+  }
+  return pts.join(' ');
+}
+
+// ============================================================
+// MAIN COMPONENT
+// ============================================================
 export default function MindmapScreen() {
   const {
     strategies,
     techniques,
     createStrategy,
     deleteStrategy,
-    addNodeToStrategy,
-    removeNodeFromStrategy,
-    addConnectionToStrategy,
-    updateNodePosition,
     updateStrategy,
+    updateNodePosition,
+    removeNodeFromStrategy,
   } = useApp();
   const { t, rtl } = useLanguage();
   const router = useRouter();
 
-  // --- Strategy selection state ---
+  // ---- Strategy selection ----
   const [selectedStrategyId, setSelectedStrategyId] = useState<string | null>(null);
   const [showNewStrategyModal, setShowNewStrategyModal] = useState(false);
   const [showAddNodeModal, setShowAddNodeModal] = useState(false);
   const [newStrategyName, setNewStrategyName] = useState('');
   const [newStrategyDesc, setNewStrategyDesc] = useState('');
 
-  // --- Canvas state ---
+  // ---- Canvas state ----
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [scale, setScale] = useState(1);
-  const [activeDragId, setActiveDragId] = useState<string | null>(null);
-  const [dragPositions, setDragPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const [viewOffset, setViewOffset] = useState({ x: 0, y: 0 });
+  const [focusMode, setFocusMode] = useState(false);
 
-  // --- Refs for PanResponder callbacks (avoid stale closures) ---
+  // ---- Drag state (ref-based for synchronous access, tick for re-renders) ----
+  const dragOffsets = useRef<Record<string, { x: number; y: number }>>({});
+  const [, setDragTick] = useState(0);
+  const activeDragNodeId = useRef<string | null>(null);
+  const dragStart = useRef({ gx: 0, gy: 0, nx: 0, ny: 0 });
+  const panStart = useRef({ x: 0, y: 0 });
+
+  // ---- Refs to avoid stale closures ----
+  const viewOffsetRef = useRef(viewOffset);
+  viewOffsetRef.current = viewOffset;
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
-  const strategyRef = useRef<Strategy | null>(null);
-  const selectedNodeRef = useRef<string | null>(null);
-  const dragStartRef = useRef<{ x: number; y: number; nodeX: number; nodeY: number }>({
-    x: 0, y: 0, nodeX: 0, nodeY: 0,
-  });
-  const nodeRespondersRef = useRef<Record<string, PanResponderInstance>>({});
+  const selectedNodeRef = useRef(selectedNodeId);
+  selectedNodeRef.current = selectedNodeId;
+  const focusModeRef = useRef(focusMode);
+  focusModeRef.current = focusMode;
 
-  // --- Current strategy ---
+  // ---- Current strategy ----
   const currentStrategy = useMemo(() => {
     if (!selectedStrategyId) return null;
-    return strategies.find((s) => s.id === selectedStrategyId) || null;
+    return strategies.find((s) => s.id === selectedStrategyId) ?? null;
   }, [selectedStrategyId, strategies]);
 
+  const strategyRef = useRef(currentStrategy);
   useEffect(() => {
     strategyRef.current = currentStrategy;
   }, [currentStrategy]);
 
-  useEffect(() => {
-    selectedNodeRef.current = selectedNodeId;
-  }, [selectedNodeId]);
+  // ---- Focus mode: filter visible nodes & connections ----
+  const { visibleNodes, visibleConnections } = useMemo(() => {
+    if (!currentStrategy) return { visibleNodes: [], visibleConnections: [] };
+    if (!focusMode || !selectedNodeId) {
+      return {
+        visibleNodes: currentStrategy.nodes,
+        visibleConnections: currentStrategy.connections,
+      };
+    }
+    const connectedIds = new Set<string>();
+    connectedIds.add(selectedNodeId);
+    for (const c of currentStrategy.connections) {
+      if (c.fromNodeId === selectedNodeId) connectedIds.add(c.toNodeId);
+      if (c.toNodeId === selectedNodeId) connectedIds.add(c.fromNodeId);
+    }
+    return {
+      visibleNodes: currentStrategy.nodes.filter((n) => connectedIds.has(n.id)),
+      visibleConnections: currentStrategy.connections.filter(
+        (c) => connectedIds.has(c.fromNodeId) && connectedIds.has(c.toNodeId)
+      ),
+    };
+  }, [currentStrategy, focusMode, selectedNodeId]);
 
-  // --- Zoom ---
+  // ---- Get a node's live position (drag offset overrides stored pos) ----
+  const getNodePos = useCallback((node: MindmapNode): { x: number; y: number } => {
+    const d = dragOffsets.current[node.id];
+    if (d) return d;
+    return { x: node.x, y: node.y };
+  }, []);
+
+  // ---- Get node level color ----
+  const getNodeLevelColor = useCallback(
+    (node: MindmapNode): string => {
+      const tech = techniques.find((t) => t.id === node.techniqueId);
+      if (tech?.level) return LEVEL_COLORS[tech.level] ?? LEVEL_COLORS.beginner;
+      return LEVEL_COLORS.beginner;
+    },
+    [techniques]
+  );
+
+  // ---- Can create node? ----
+  const canCreateNode = useMemo(() => {
+    if (!currentStrategy) return false;
+    if (currentStrategy.nodes.length === 0) return true;
+    return selectedNodeId !== null;
+  }, [currentStrategy, selectedNodeId]);
+
+  // ============================================================
+  // ZOOM
+  // ============================================================
   const handleZoomIn = useCallback(() => {
-    setScale((prev) => Math.min(prev + 0.25, 2.5));
+    setScale((p) => Math.min(p + 0.25, 2.5));
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   }, []);
 
   const handleZoomOut = useCallback(() => {
-    setScale((prev) => Math.max(prev - 0.25, 0.3));
+    setScale((p) => Math.max(p - 0.25, 0.3));
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   }, []);
 
   const handleResetView = useCallback(() => {
     setScale(1);
+    setViewOffset({ x: 0, y: 0 });
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
   }, []);
 
-  // --- Strategy CRUD ---
+  // ============================================================
+  // STRATEGY CRUD
+  // ============================================================
   const handleCreateStrategy = useCallback(() => {
     if (!newStrategyName.trim()) {
-      Alert.alert(t.common.error, t.mindmap.strategyName);
+      Alert.alert('Error', 'Please enter a strategy name');
       return;
     }
-    const strategy = createStrategy(newStrategyName.trim(), newStrategyDesc.trim() || undefined);
-    setSelectedStrategyId(strategy.id);
+    const s = createStrategy(newStrategyName.trim(), newStrategyDesc.trim() || undefined);
+    setSelectedStrategyId(s.id);
     setNewStrategyName('');
     setNewStrategyDesc('');
     setShowNewStrategyModal(false);
     setSelectedNodeId(null);
-    setDragPositions({});
     setScale(1);
+    setViewOffset({ x: 0, y: 0 });
+    setFocusMode(false);
+    dragOffsets.current = {};
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-  }, [newStrategyName, newStrategyDesc, createStrategy, t]);
+  }, [newStrategyName, newStrategyDesc, createStrategy]);
 
   const handleDeleteStrategy = useCallback(
-    (strategyId: string) => {
+    (id: string) => {
       Alert.alert(t.mindmap.deleteStrategy, t.mindmap.confirmDeleteStrategy, [
         { text: t.common.cancel, style: 'cancel' },
         {
           text: t.common.delete,
           style: 'destructive',
           onPress: () => {
-            deleteStrategy(strategyId);
-            if (selectedStrategyId === strategyId) {
+            deleteStrategy(id);
+            if (selectedStrategyId === id) {
               setSelectedStrategyId(null);
-              setDragPositions({});
               setSelectedNodeId(null);
+              dragOffsets.current = {};
             }
           },
         },
@@ -159,111 +340,10 @@ export default function MindmapScreen() {
     [deleteStrategy, selectedStrategyId, t]
   );
 
-  // --- Node helpers ---
-  const getNodePosition = useCallback(
-    (node: MindmapNode): { x: number; y: number } => {
-      return dragPositions[node.id] ?? { x: node.x, y: node.y };
-    },
-    [dragPositions]
-  );
-
-  const getNodeLevelColor = useCallback(
-    (node: MindmapNode): string => {
-      const technique = techniques.find((tech) => tech.id === node.techniqueId);
-      if (technique?.level) return LEVEL_COLORS[technique.level] || LEVEL_COLORS.beginner;
-      return LEVEL_COLORS.beginner;
-    },
-    [techniques]
-  );
-
-  const canCreateNode = useMemo(() => {
-    if (!currentStrategy) return false;
-    if (currentStrategy.nodes.length === 0) return true;
-    return selectedNodeId !== null;
-  }, [currentStrategy, selectedNodeId]);
-
-  // --- PanResponder factory (stable, cached via ref) ---
-  const getNodeResponder = useCallback(
-    (nodeId: string, nodeX: number, nodeY: number): PanResponderInstance => {
-      if (nodeRespondersRef.current[nodeId]) {
-        return nodeRespondersRef.current[nodeId];
-      }
-      const pr = PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onStartShouldSetPanResponderCapture: () => true,
-        onMoveShouldSetPanResponder: (_, gs) =>
-          Math.abs(gs.dx) > 2 || Math.abs(gs.dy) > 2,
-        onMoveShouldSetPanResponderCapture: (_, gs) =>
-          Math.abs(gs.dx) > 2 || Math.abs(gs.dy) > 2,
-        onShouldBlockNativeResponder: () => true,
-        onPanResponderGrant: () => {
-          const strat = strategyRef.current;
-          const node = strat?.nodes.find((n) => n.id === nodeId);
-          const currentX = node ? node.x : nodeX;
-          const currentY = node ? node.y : nodeY;
-          // Check dragPositions for current offset
-          const dp = dragPositions[nodeId];
-          dragStartRef.current = {
-            x: 0,
-            y: 0,
-            nodeX: dp?.x ?? currentX,
-            nodeY: dp?.y ?? currentY,
-          };
-          setActiveDragId(nodeId);
-        },
-        onPanResponderMove: (_, gs) => {
-          const s = scaleRef.current;
-          const newX = dragStartRef.current.nodeX + gs.dx / s;
-          const newY = dragStartRef.current.nodeY + gs.dy / s;
-          setDragPositions((prev) => {
-            const entry = prev[nodeId];
-            if (entry && Math.abs(entry.x - newX) < 0.5 && Math.abs(entry.y - newY) < 0.5) {
-              return prev; // skip update if nearly identical
-            }
-            return { ...prev, [nodeId]: { x: newX, y: newY } };
-          });
-        },
-        onPanResponderRelease: (_, _gs) => {
-          const finalX = dragStartRef.current.nodeX;
-          const finalY = dragStartRef.current.nodeY;
-          // Read the latest from state via ref
-          setDragPositions((prev) => {
-            const pos = prev[nodeId];
-            if (pos) {
-              const strat = strategyRef.current;
-              if (strat) {
-                updateNodePosition(strat.id, nodeId, pos.x, pos.y);
-              }
-            } else {
-              const strat = strategyRef.current;
-              if (strat) {
-                updateNodePosition(strat.id, nodeId, finalX, finalY);
-              }
-            }
-            const next = { ...prev };
-            delete next[nodeId];
-            return next;
-          });
-          setActiveDragId(null);
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        },
-        onPanResponderTerminate: () => {
-          setDragPositions((prev) => {
-            const next = { ...prev };
-            delete next[nodeId];
-            return next;
-          });
-          setActiveDragId(null);
-        },
-      });
-      nodeRespondersRef.current[nodeId] = pr;
-      return pr;
-    },
-    [updateNodePosition, dragPositions]
-  );
-
-  // --- Node press (selection) ---
-  const handleNodePress = useCallback(
+  // ============================================================
+  // NODE SELECTION
+  // ============================================================
+  const handleNodeSelect = useCallback(
     (nodeId: string) => {
       setSelectedNodeId((prev) => (prev === nodeId ? null : nodeId));
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -271,65 +351,63 @@ export default function MindmapScreen() {
     []
   );
 
-  // --- Add node (atomic: node + optional connection in one update) ---
+  // ============================================================
+  // ADD NODE (atomic: nodes + connections in one updateStrategy call)
+  // ============================================================
   const handleAddNode = useCallback(
     (technique: Technique) => {
       const strat = strategyRef.current;
       if (!strat) return;
 
-      const existingNode = strat.nodes.find((n) => n.techniqueId === technique.id);
-      if (existingNode) {
-        Alert.alert(t.mindmap.alreadyAdded, t.mindmap.alreadyAdded);
+      if (strat.nodes.some((n) => n.techniqueId === technique.id)) {
+        Alert.alert('Already added', 'This technique is already on the canvas.');
         return;
       }
 
-      const selNodeId = selectedNodeRef.current;
-      const nodeId = `n_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
-      let newX: number;
-      let newY: number;
+      const parentId = selectedNodeRef.current;
+      const nodeId = `n_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
+      // Calculate position
+      let nx: number;
+      let ny: number;
       if (strat.nodes.length === 0) {
-        newX = CANVAS_SIZE / 2;
-        newY = 200;
-      } else if (selNodeId) {
-        const parent = strat.nodes.find((n) => n.id === selNodeId);
+        nx = CANVAS_SIZE / 2;
+        ny = 500;
+      } else if (parentId) {
+        const parent = strat.nodes.find((n) => n.id === parentId);
         if (parent) {
-          const px = parent.x;
-          const py = parent.y;
-          const childCount = strat.connections.filter(
-            (c) => c.fromNodeId === selNodeId
-          ).length;
-          const dir = childCount % 2 === 0 ? 1 : -1;
-          const step = Math.floor(childCount / 2) + 1;
-          newX = px + dir * 180 * step;
-          newY = py + 200 + (childCount > 0 ? Math.floor(childCount / 2) * 60 : 0);
+          const children = strat.connections.filter((c) => c.fromNodeId === parentId);
+          const idx = children.length;
+          const dir = idx % 2 === 0 ? 1 : -1;
+          const step = Math.floor(idx / 2) + 1;
+          nx = parent.x + dir * 180 * step;
+          ny = parent.y + 220 + Math.floor(idx / 2) * 40;
         } else {
-          newX = CANVAS_SIZE / 2 + (Math.random() - 0.5) * 200;
-          newY = 200 + strat.nodes.length * 100;
+          nx = CANVAS_SIZE / 2 + (Math.random() - 0.5) * 200;
+          ny = 500 + strat.nodes.length * 100;
         }
       } else {
-        newX = CANVAS_SIZE / 2 + (Math.random() - 0.5) * 200;
-        newY = 200 + strat.nodes.length * 100;
+        nx = CANVAS_SIZE / 2 + (Math.random() - 0.5) * 300;
+        ny = 500 + strat.nodes.length * 120;
       }
 
       const node: MindmapNode = {
         id: nodeId,
         techniqueId: technique.id,
-        x: newX,
-        y: newY,
+        x: nx,
+        y: ny,
         label: technique.name,
         category: technique.category,
       };
 
-      // Atomic update: add node + optional connection in one call
       const updatedNodes = [...strat.nodes, node];
       const updatedConnections =
-        selNodeId && strat.nodes.length > 0
+        parentId && strat.nodes.length > 0
           ? [
               ...strat.connections,
               {
                 id: `c_${Date.now()}`,
-                fromNodeId: selNodeId,
+                fromNodeId: parentId,
                 toNodeId: nodeId,
               },
             ]
@@ -344,61 +422,444 @@ export default function MindmapScreen() {
       setShowAddNodeModal(false);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     },
-    [updateStrategy, t]
+    [updateStrategy]
   );
 
-  // --- Delete node ---
-  const handleRemoveNode = useCallback(
+  // ============================================================
+  // DELETE NODE
+  // ============================================================
+  const handleDeleteNode = useCallback(
     (nodeId: string) => {
       if (!currentStrategy) return;
-      Alert.alert(t.common.delete, t.mindmap.removeNode, [
-        { text: t.common.cancel, style: 'cancel' },
+      Alert.alert('Delete node', 'Remove this node and its connections?', [
+        { text: 'Cancel', style: 'cancel' },
         {
-          text: t.common.delete,
+          text: 'Delete',
           style: 'destructive',
           onPress: () => {
             removeNodeFromStrategy(currentStrategy.id, nodeId);
             setSelectedNodeId(null);
-            setDragPositions((prev) => {
-              const next = { ...prev };
-              delete next[nodeId];
-              return next;
-            });
-            delete nodeRespondersRef.current[nodeId];
+            delete dragOffsets.current[nodeId];
           },
         },
       ]);
     },
-    [currentStrategy, removeNodeFromStrategy, t]
+    [currentStrategy, removeNodeFromStrategy]
   );
 
-  // --- Bezier curve path for connectors ---
-  const getCurvedPath = useCallback(
-    (x1: number, y1: number, x2: number, y2: number): string => {
-      const cy1 = y1 + NODE_SIZE / 2;  // bottom of top node
-      const cy2 = y2 - NODE_SIZE / 2;  // top of bottom node
-      const dy = Math.abs(cy2 - cy1);
-      const cp = Math.max(dy * 0.5, 50);
-      return `M ${x1} ${cy1} C ${x1} ${cy1 + cp}, ${x2} ${cy2 - cp}, ${x2} ${cy2}`;
+  // ============================================================
+  // CANVAS PAN RESPONDER
+  // ============================================================
+  const canvasPanResponder = useRef<PanResponderInstance | null>(null);
+
+  if (!canvasPanResponder.current) {
+    canvasPanResponder.current = PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_, gs) =>
+        Math.abs(gs.dx) > 4 || Math.abs(gs.dy) > 4,
+      onMoveShouldSetPanResponderCapture: () => false,
+      onPanResponderGrant: () => {
+        panStart.current = { x: viewOffsetRef.current.x, y: viewOffsetRef.current.y };
+      },
+      onPanResponderMove: (_, gs) => {
+        const s = scaleRef.current;
+        setViewOffset({
+          x: panStart.current.x - gs.dx / s,
+          y: panStart.current.y - gs.dy / s,
+        });
+      },
+      onPanResponderRelease: () => {},
+    });
+  }
+
+  // ============================================================
+  // NODE DRAG: create PanResponder per node via ref cache
+  // ============================================================
+  const nodeResponders = useRef<Record<string, PanResponderInstance>>({});
+
+  const getNodePanResponder = useCallback(
+    (nodeId: string, nodeX: number, nodeY: number): PanResponderInstance => {
+      if (nodeResponders.current[nodeId]) return nodeResponders.current[nodeId];
+
+      const pr = PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onStartShouldSetPanResponderCapture: () => true,
+        onMoveShouldSetPanResponder: (_, gs) =>
+          Math.abs(gs.dx) > 2 || Math.abs(gs.dy) > 2,
+        onMoveShouldSetPanResponderCapture: (_, gs) =>
+          Math.abs(gs.dx) > 2 || Math.abs(gs.dy) > 2,
+        onShouldBlockNativeResponder: () => true,
+
+        onPanResponderGrant: (evt: GestureResponderEvent) => {
+          const s = scaleRef.current;
+          const vo = viewOffsetRef.current;
+          // Convert touch location to canvas coordinates
+          const touchX = evt.nativeEvent.locationX;
+          const touchY = evt.nativeEvent.locationY;
+
+          // current visual position
+          const cur = dragOffsets.current[nodeId] ?? { x: nodeX, y: nodeY };
+
+          dragStart.current = {
+            gx: touchX,
+            gy: touchY,
+            nx: cur.x,
+            ny: cur.y,
+          };
+          activeDragNodeId.current = nodeId;
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        },
+
+        onPanResponderMove: (_, gs: PanResponderGestureState) => {
+          const s = scaleRef.current;
+          const newX = dragStart.current.nx + gs.dx / s;
+          const newY = dragStart.current.ny + gs.dy / s;
+          dragOffsets.current[nodeId] = { x: newX, y: newY };
+          setDragTick((t) => t + 1);
+        },
+
+        onPanResponderRelease: () => {
+          const pos = dragOffsets.current[nodeId];
+          if (pos) {
+            const strat = strategyRef.current;
+            if (strat) {
+              updateNodePosition(strat.id, nodeId, pos.x, pos.y);
+            }
+          }
+          delete dragOffsets.current[nodeId];
+          setDragTick((t) => t + 1);
+          activeDragNodeId.current = null;
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        },
+
+        onPanResponderTerminate: () => {
+          const pos = dragOffsets.current[nodeId];
+          if (pos) {
+            const strat = strategyRef.current;
+            if (strat) {
+              updateNodePosition(strat.id, nodeId, pos.x, pos.y);
+            }
+          }
+          delete dragOffsets.current[nodeId];
+          setDragTick((t) => t + 1);
+          activeDragNodeId.current = null;
+        },
+      });
+
+      nodeResponders.current[nodeId] = pr;
+      return pr;
     },
-    []
+    [updateNodePosition]
   );
 
-  // --- === RENDER: Strategy List === ---
+  // Clean up stale responders when nodes are removed
+  useEffect(() => {
+    if (!currentStrategy) return;
+    const ids = new Set(currentStrategy.nodes.map((n) => n.id));
+    for (const key of Object.keys(nodeResponders.current)) {
+      if (!ids.has(key)) delete nodeResponders.current[key];
+    }
+  }, [currentStrategy]);
+
+  // ============================================================
+  // TOGGLE FOCUS MODE
+  // ============================================================
+  const handleToggleFocus = useCallback(() => {
+    setFocusMode((prev) => !prev);
+    if (!focusMode && selectedNodeId && currentStrategy) {
+      // Center viewport on selected node
+      const node = currentStrategy.nodes.find((n) => n.id === selectedNodeId);
+      if (node) {
+        setScale(1.2);
+        setViewOffset({
+          x: node.x - SCREEN_WIDTH / 2.4,
+          y: node.y - SCREEN_HEIGHT / 3,
+        });
+      }
+    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+  }, [focusMode, selectedNodeId, currentStrategy]);
+
+  // ============================================================
+  // RENDER: Node view (shape by category)
+  // ============================================================
+  const renderNode = useCallback(
+    (node: MindmapNode) => {
+      const pos = getNodePos(node);
+      const levelColor = getNodeLevelColor(node);
+      const isSelected = selectedNodeId === node.id;
+      const shape = categoryToShape(node.category);
+      const geom = shapeToGeom(shape);
+      const faded =
+        focusMode && selectedNodeId !== null && selectedNodeId !== node.id;
+      const opacity = faded ? 0.15 : 1;
+
+      const panResponder = getNodePanResponder(node.id, node.x, node.y);
+
+      const borderColor = isSelected ? Colors.dark.accent : levelColor;
+      const bgColor = isSelected
+        ? `${Colors.dark.accent}25`
+        : `${levelColor}18`;
+      const shadowColor = isSelected ? Colors.dark.accent : levelColor;
+
+      return (
+        <View
+          key={node.id}
+          style={[
+            styles.nodeContainer,
+            {
+              left: pos.x - geom.w / 2,
+              top: pos.y - geom.h / 2,
+              width: geom.w,
+              height: geom.h,
+              opacity,
+              zIndex: isSelected ? 20 : faded ? 0 : 5,
+            },
+          ]}
+          {...panResponder.panHandlers}
+        >
+          <TouchableOpacity
+            activeOpacity={0.8}
+            onPress={() => handleNodeSelect(node.id)}
+            style={{ width: geom.w, height: geom.h }}
+          >
+            {/* ---- Shape: Position (rounded rect) ---- */}
+            {shape === 'position' && (
+              <View
+                style={[
+                  styles.positionNode,
+                  {
+                    borderColor,
+                    backgroundColor: bgColor,
+                    shadowColor,
+                    width: geom.w,
+                    height: geom.h,
+                    borderRadius: geom.borderRadius,
+                  },
+                ]}
+              >
+                <View style={styles.nodeIconRow}>
+                  <Target size={14} color={borderColor} />
+                  {node.isAGame && (
+                    <View style={styles.aGameBadge}>
+                      <Text style={styles.aGameText}>A</Text>
+                    </View>
+                  )}
+                </View>
+                <Text
+                  style={styles.nodeLabel}
+                  numberOfLines={2}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.55}
+                >
+                  {node.label}
+                </Text>
+              </View>
+            )}
+
+            {/* ---- Shape: Submission (circle) ---- */}
+            {shape === 'submission' && (
+              <View
+                style={[
+                  styles.submissionNode,
+                  {
+                    borderColor,
+                    backgroundColor: bgColor,
+                    shadowColor,
+                    width: geom.w,
+                    height: geom.h,
+                    borderRadius: geom.borderRadius,
+                  },
+                ]}
+              >
+                <Zap size={16} color={borderColor} />
+                <Text
+                  style={styles.nodeLabel}
+                  numberOfLines={2}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.5}
+                >
+                  {node.label}
+                </Text>
+              </View>
+            )}
+
+            {/* ---- Shape: Sweep (diamond) ---- */}
+            {shape === 'sweep' && (
+              <View
+                style={[
+                  styles.sweepNode,
+                  {
+                    borderColor,
+                    backgroundColor: bgColor,
+                    shadowColor,
+                    width: geom.w,
+                    height: geom.h,
+                    borderRadius: geom.borderRadius,
+                  },
+                ]}
+              >
+                <View style={[styles.diamondInner, { borderColor, backgroundColor: bgColor }]}>
+                  <ArrowUpCircle size={16} color={borderColor} />
+                  <Text
+                    style={styles.nodeLabelSmall}
+                    numberOfLines={2}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.45}
+                  >
+                    {node.label}
+                  </Text>
+                </View>
+              </View>
+            )}
+
+            {/* ---- Shape: Escape (hexagon) ---- */}
+            {shape === 'escape' && (
+              <View style={[styles.escapeWrapper, { width: geom.w, height: geom.h }]}>
+                <Svg width={geom.w} height={geom.h} style={StyleSheet.absoluteFill}>
+                  <Polygon
+                    points={hexPoints(geom.w)}
+                    fill={bgColor}
+                    stroke={borderColor}
+                    strokeWidth={3}
+                  />
+                </Svg>
+                <View style={styles.escapeContent}>
+                  <Shield size={16} color={borderColor} />
+                  <Text
+                    style={styles.nodeLabelSmall}
+                    numberOfLines={2}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.45}
+                  >
+                    {node.label}
+                  </Text>
+                </View>
+              </View>
+            )}
+
+            {/* ---- Shape: Transition (pill) ---- */}
+            {shape === 'transition' && (
+              <View
+                style={[
+                  styles.transitionNode,
+                  {
+                    borderColor,
+                    backgroundColor: bgColor,
+                    shadowColor,
+                    width: geom.w,
+                    height: geom.h,
+                    borderRadius: geom.borderRadius,
+                  },
+                ]}
+              >
+                <ArrowRightLeft size={12} color={borderColor} />
+                <Text
+                  style={styles.nodeLabelTiny}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.5}
+                >
+                  {node.label}
+                </Text>
+              </View>
+            )}
+          </TouchableOpacity>
+
+          {/* Selection dot */}
+          {isSelected && (
+            <View style={[styles.selectionDot, { backgroundColor: Colors.dark.accent }]} />
+          )}
+        </View>
+      );
+    },
+    [getNodePos, getNodeLevelColor, selectedNodeId, focusMode, getNodePanResponder, handleNodeSelect]
+  );
+
+  // ============================================================
+  // RENDER: Connections (SVG layer)
+  // ============================================================
+  const renderConnections = useCallback(() => {
+    if (!currentStrategy) return null;
+    return (
+      <Svg
+        style={StyleSheet.absoluteFill}
+        width={CANVAS_SIZE}
+        height={CANVAS_SIZE}
+        pointerEvents="none"
+      >
+        {visibleConnections.map((conn) => {
+          if (!currentStrategy) return null;
+          const from = currentStrategy.nodes.find((n) => n.id === conn.fromNodeId);
+          const to = currentStrategy.nodes.find((n) => n.id === conn.toNodeId);
+          if (!from || !to) return null;
+
+          const fp = getNodePos(from);
+          const tp = getNodePos(to);
+
+          const fromGeom = shapeToGeom(categoryToShape(from.category));
+          const toGeom = shapeToGeom(categoryToShape(to.category));
+
+          const startY = fp.y + fromGeom.h / 2;
+          const endY = tp.y - toGeom.h / 2;
+          const path = getBezierPath(fp.x, startY, tp.x, endY);
+
+          const style: ConnectionStyle = conn.style ?? 'solid';
+          const strokeColor = CONNECTION_STYLE_COLORS[style];
+          const dashArray = style === 'dashed' ? '8,6' : undefined;
+          const strokeWidth = style === 'glowing' ? 3 : 2;
+          const opacity = style === 'glowing' ? 0.9 : 0.5;
+
+          const mid = getBezierMidpoint(fp.x, startY, tp.x, endY);
+
+          return (
+            <React.Fragment key={conn.id}>
+              <Path
+                d={path}
+                stroke={strokeColor}
+                strokeWidth={strokeWidth}
+                strokeDasharray={dashArray}
+                strokeLinecap="round"
+                fill="none"
+                opacity={opacity}
+              />
+              {conn.label ? (
+                <SvgText
+                  x={mid.x}
+                  y={mid.y - 6}
+                  fill={strokeColor}
+                  fontSize={10}
+                  fontWeight="600"
+                  textAnchor="middle"
+                  opacity={0.85}
+                >
+                  {conn.label}
+                </SvgText>
+              ) : null}
+            </React.Fragment>
+          );
+        })}
+      </Svg>
+    );
+  }, [currentStrategy, visibleConnections, getNodePos]);
+
+  // ============================================================
+  // RENDER: Strategy List
+  // ============================================================
   const renderStrategyList = () => (
     <ScrollView style={styles.listContainer} showsVerticalScrollIndicator={false}>
-      <View style={[styles.header, rtl && styles.headerRtl]}>
-        <View style={styles.headerIcon}>
-          <Network size={28} color={Colors.dark.accent} />
+      <View style={styles.listHeader}>
+        <View style={styles.listHeaderIcon}>
+          <GitBranch size={28} color={Colors.dark.accent} />
         </View>
-        <View style={rtl ? styles.headerTextRtl : undefined}>
-          <Text style={[styles.title, rtl && styles.textRtl]}>{t.mindmap.strategyMaps}</Text>
-          <Text style={[styles.subtitle, rtl && styles.textRtl]}>{t.mindmap.buildGamePlan}</Text>
+        <View>
+          <Text style={styles.listTitle}>Game Map</Text>
+          <Text style={styles.listSubtitle}>Build your tactical decision tree</Text>
         </View>
       </View>
 
       <TouchableOpacity
-        style={styles.createButton}
+        style={styles.createBtn}
         onPress={() => setShowNewStrategyModal(true)}
         activeOpacity={0.8}
       >
@@ -406,81 +867,95 @@ export default function MindmapScreen() {
           colors={[Colors.dark.accent, Colors.dark.gradient.end]}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 0 }}
-          style={styles.createButtonGradient}
+          style={styles.createBtnGrad}
         >
-          <Plus size={24} color={Colors.dark.background} />
-          <Text style={styles.createButtonText}>{t.mindmap.newStrategy}</Text>
+          <Plus size={22} color={Colors.dark.background} />
+          <Text style={styles.createBtnText}>New Game Plan</Text>
         </LinearGradient>
       </TouchableOpacity>
 
       {strategies.length === 0 ? (
         <View style={styles.emptyState}>
-          <View style={styles.emptyIconContainer}>
-            <Layers size={48} color={Colors.dark.accent} />
+          <View style={styles.emptyCircle}>
+            <Target size={48} color={Colors.dark.accent} />
           </View>
-          <Text style={styles.emptyTitle}>{t.mindmap.noStrategiesYet}</Text>
-          <Text style={styles.emptyText}>{t.mindmap.createFirstStrategy}</Text>
+          <Text style={styles.emptyTitle}>No game plans yet</Text>
+          <Text style={styles.emptyDesc}>
+            Map out your BJJ strategy — connect positions, submissions, sweeps, and escapes into a
+            visual decision tree.
+          </Text>
         </View>
       ) : (
-        <View style={styles.strategiesList}>
-          {strategies.map((strat, index) => (
+        <View style={styles.cardList}>
+          {strategies.map((strat, i) => (
             <TouchableOpacity
               key={strat.id}
               onPress={() => {
                 setSelectedStrategyId(strat.id);
                 setSelectedNodeId(null);
                 setScale(1);
-                setDragPositions({});
-                nodeRespondersRef.current = {};
+                setViewOffset({ x: 0, y: 0 });
+                setFocusMode(false);
+                dragOffsets.current = {};
               }}
               activeOpacity={0.8}
             >
-              <View style={styles.strategyCardWrapper}>
+              <View style={styles.cardWrap}>
                 <LinearGradient
                   colors={[
-                    `${Object.values(CATEGORY_COLORS)[index % Object.values(CATEGORY_COLORS).length]}15`,
+                    `${Object.values(CATEGORY_COLORS)[i % 6]}12`,
                     'transparent',
                   ]}
                   start={{ x: 0, y: 0 }}
                   end={{ x: 1, y: 1 }}
-                  style={styles.strategyCardGradient}
+                  style={styles.cardGrad}
                 >
-                  <View style={[styles.strategyCard, rtl && styles.strategyCardRtl]}>
-                    <View style={styles.strategyIconContainer}>
-                      <Network
-                        size={24}
-                        color={Object.values(CATEGORY_COLORS)[index % Object.values(CATEGORY_COLORS).length]}
+                  <View style={styles.card}>
+                    <View
+                      style={[
+                        styles.cardIcon,
+                        {
+                          backgroundColor: `${
+                            Object.values(CATEGORY_COLORS)[i % 6]
+                          }18`,
+                        },
+                      ]}
+                    >
+                      <GitBranch
+                        size={22}
+                        color={Object.values(CATEGORY_COLORS)[i % 6]}
                       />
                     </View>
-                    <View style={[styles.strategyInfo, rtl && styles.strategyInfoRtl]}>
-                      <Text style={[styles.strategyName, rtl && styles.textRtl]}>{strat.name}</Text>
+                    <View style={styles.cardInfo}>
+                      <Text style={styles.cardName}>{strat.name}</Text>
                       {strat.description ? (
-                        <Text style={[styles.strategyDesc, rtl && styles.textRtl]} numberOfLines={1}>
+                        <Text style={styles.cardDesc} numberOfLines={1}>
                           {strat.description}
                         </Text>
                       ) : null}
-                      <View style={[styles.strategyMeta, rtl && styles.strategyMetaRtl]}>
-                        <View style={styles.metaBadge}>
-                          <Text style={styles.metaBadgeText}>
-                            {strat.nodes.length} {t.common.techniques}
+                      <View style={styles.cardMeta}>
+                        <View style={styles.metaPill}>
+                          <Text style={styles.metaPillText}>
+                            {strat.nodes.length} techniques
                           </Text>
                         </View>
+                        {strat.connections.length > 0 && (
+                          <View style={styles.metaPill}>
+                            <Text style={styles.metaPillText}>
+                              {strat.connections.length} links
+                            </Text>
+                          </View>
+                        )}
                       </View>
                     </View>
-                    <View style={[styles.strategyActions, rtl && styles.strategyActionsRtl]}>
-                      <TouchableOpacity
-                        onPress={() => handleDeleteStrategy(strat.id)}
-                        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                        style={styles.deleteButton}
-                      >
-                        <Trash2 size={18} color={Colors.dark.error} />
-                      </TouchableOpacity>
-                      <ChevronRight
-                        size={20}
-                        color={Colors.dark.textMuted}
-                        style={rtl ? { transform: [{ rotate: '180deg' }] } : undefined}
-                      />
-                    </View>
+                    <TouchableOpacity
+                      onPress={() => handleDeleteStrategy(strat.id)}
+                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                      style={styles.cardDelete}
+                    >
+                      <Trash2 size={16} color={Colors.dark.error} />
+                    </TouchableOpacity>
+                    <ChevronRight size={18} color={Colors.dark.textMuted} />
                   </View>
                 </LinearGradient>
               </View>
@@ -488,262 +963,266 @@ export default function MindmapScreen() {
           ))}
         </View>
       )}
-      <View style={styles.bottomPadding} />
+      <View style={{ height: 120 }} />
     </ScrollView>
   );
 
-  // --- === RENDER: Canvas / Mindmap === ---
-  const renderMindMap = () => {
+  // ============================================================
+  // RENDER: Canvas
+  // ============================================================
+  const renderCanvas = () => {
     if (!currentStrategy) return null;
-
     const hasNodes = currentStrategy.nodes.length > 0;
     const selNode = selectedNodeId
       ? currentStrategy.nodes.find((n) => n.id === selectedNodeId)
       : null;
 
-    // Calculate visible center offset for the ScrollView
-    const startOffset = hasNodes
-      ? { x: 0, y: 0 }
-      : { x: (CANVAS_SIZE - SCREEN_WIDTH) / 2, y: 50 };
-
     return (
-      <View style={styles.canvasContainer}>
-        {/* Header bar */}
+      <View style={styles.canvasRoot}>
+        {/* ---- Header ---- */}
         <View style={styles.canvasHeader}>
           <TouchableOpacity
             onPress={() => {
               setSelectedStrategyId(null);
               setSelectedNodeId(null);
-              setDragPositions({});
-              nodeRespondersRef.current = {};
+              setFocusMode(false);
+              dragOffsets.current = {};
             }}
-            style={styles.backButton}
+            style={styles.canvasBackBtn}
           >
-            <X size={24} color={Colors.dark.text} />
+            <X size={22} color={Colors.dark.text} />
           </TouchableOpacity>
-          <View style={styles.canvasTitle}>
-            <Text style={styles.canvasTitleText} numberOfLines={1}>
+
+          <View style={styles.canvasHeaderCenter}>
+            <Text style={styles.canvasTitle} numberOfLines={1}>
               {currentStrategy.name}
             </Text>
             <Text style={styles.canvasSubtitle}>
-              {currentStrategy.nodes.length} {t.common.techniques}
-              {currentStrategy.connections.length > 0
-                ? ` · ${currentStrategy.connections.length} connections`
-                : ''}
+              {currentStrategy.nodes.length} nodes · {currentStrategy.connections.length} links
             </Text>
           </View>
+
+          {/* Focus mode toggle */}
           <TouchableOpacity
-            style={[styles.addNodeButton, !canCreateNode && styles.addNodeButtonDisabled]}
+            onPress={handleToggleFocus}
+            style={[
+              styles.focusBtn,
+              focusMode && styles.focusBtnActive,
+            ]}
+            activeOpacity={0.7}
+          >
+            {focusMode ? (
+              <EyeOff size={18} color={Colors.dark.background} />
+            ) : (
+              <Eye size={18} color={Colors.dark.accent} />
+            )}
+          </TouchableOpacity>
+
+          {/* Add node button */}
+          <TouchableOpacity
+            style={[
+              styles.addBtn,
+              !canCreateNode && styles.addBtnDisabled,
+            ]}
             onPress={() => setShowAddNodeModal(true)}
             disabled={!canCreateNode}
             activeOpacity={0.7}
           >
-            <Plus size={20} color={canCreateNode ? Colors.dark.background : Colors.dark.textMuted} />
+            <Plus
+              size={18}
+              color={canCreateNode ? Colors.dark.background : Colors.dark.textMuted}
+            />
           </TouchableOpacity>
         </View>
 
-        {/* Selected node action bar */}
-        {selNode && (
-          <View style={styles.selectedNodeBar}>
-            <Text style={styles.selectedNodeText} numberOfLines={1}>
-              {selNode.label} — {t.mindmap.nodeSelectedAddLinked}
-            </Text>
-            <View style={styles.selectedNodeActions}>
+        {/* ---- Selected node action bar ---- */}
+        {selNode && !focusMode && (
+          <View style={styles.selBar}>
+            <View style={styles.selBarLeft}>
+              <View
+                style={[
+                  styles.selBarDot,
+                  { backgroundColor: getNodeLevelColor(selNode) },
+                ]}
+              />
+              <Text style={styles.selBarText} numberOfLines={1}>
+                {selNode.label}
+              </Text>
+            </View>
+            <View style={styles.selBarActions}>
               <TouchableOpacity
-                style={styles.selectedNodeAction}
-                onPress={() => handleRemoveNode(selNode.id)}
+                style={styles.selBarBtn}
+                onPress={() => setShowAddNodeModal(true)}
               >
-                <Trash2 size={18} color={Colors.dark.error} />
+                <Plus size={16} color={Colors.dark.accent} />
               </TouchableOpacity>
               <TouchableOpacity
-                style={styles.selectedNodeAction}
+                style={styles.selBarBtn}
+                onPress={() => handleDeleteNode(selNode.id)}
+              >
+                <Trash2 size={16} color={Colors.dark.error} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.selBarBtn}
                 onPress={() => setSelectedNodeId(null)}
               >
-                <X size={18} color={Colors.dark.textMuted} />
+                <X size={16} color={Colors.dark.textMuted} />
               </TouchableOpacity>
             </View>
           </View>
         )}
 
-        {/* Canvas area with ScrollView for panning */}
-        <View style={styles.canvasArea}>
+        {/* ---- Canvas area ---- */}
+        <View style={styles.canvasArea} {...canvasPanResponder.current!.panHandlers}>
           {!hasNodes ? (
             <TouchableOpacity
               style={styles.emptyCanvas}
               onPress={() => setShowAddNodeModal(true)}
               activeOpacity={0.8}
             >
-              <View style={styles.emptyCanvasContent}>
-                <Plus size={32} color={Colors.dark.accent} />
-                <Text style={styles.emptyCanvasText}>{t.mindmap.tapToAddTechniques}</Text>
+              <View style={styles.emptyCanvasInner}>
+                <Plus size={40} color={Colors.dark.accent} />
+                <Text style={styles.emptyCanvasTitle}>Start your game plan</Text>
+                <Text style={styles.emptyCanvasDesc}>
+                  Tap here to add your first technique from the vault
+                </Text>
               </View>
             </TouchableOpacity>
           ) : (
-            <ScrollView
-              horizontal
-              bounces={false}
-              showsHorizontalScrollIndicator={false}
-              scrollEnabled={!activeDragId}
-              contentOffset={startOffset}
-              style={styles.canvasScrollH}
-            >
-              <ScrollView
-                bounces={false}
-                showsVerticalScrollIndicator={false}
-                scrollEnabled={!activeDragId}
-                contentOffset={{ x: 0, y: startOffset.y }}
-                style={styles.canvasScrollV}
+            <View style={styles.canvasViewport}>
+              <View
+                style={[
+                  styles.canvasContent,
+                  {
+                    transform: [
+                      { translateX: -viewOffset.x * scale },
+                      { translateY: -viewOffset.y * scale },
+                      { scale },
+                    ],
+                  },
+                ]}
               >
-                <View
-                  style={[
-                    styles.canvasContent,
-                    { transform: [{ scale }] },
-                  ]}
-                >
-                  {/* SVG connectors layer */}
-                  <Svg
-                    style={StyleSheet.absoluteFill}
-                    width={CANVAS_SIZE}
-                    height={CANVAS_SIZE}
-                    pointerEvents="none"
-                  >
-                    {currentStrategy.connections.map((conn) => {
-                      const fromNode = currentStrategy.nodes.find(
-                        (n) => n.id === conn.fromNodeId
-                      );
-                      const toNode = currentStrategy.nodes.find(
-                        (n) => n.id === conn.toNodeId
-                      );
-                      if (!fromNode || !toNode) return null;
-
-                      const fp = getNodePosition(fromNode);
-                      const tp = getNodePosition(toNode);
-
-                      return (
-                        <Path
-                          key={conn.id}
-                          d={getCurvedPath(fp.x, fp.y, tp.x, tp.y)}
-                          stroke={Colors.dark.accent}
-                          strokeWidth={2.5}
-                          strokeLinecap="round"
-                          fill="none"
-                          opacity={0.6}
-                        />
-                      );
-                    })}
-                  </Svg>
-
-                  {/* Node circles */}
-                  {currentStrategy.nodes.map((node) => {
-                    const pos = getNodePosition(node);
-                    const levelColor = getNodeLevelColor(node);
-                    const isSelected = selectedNodeId === node.id;
-                    const isDragging = activeDragId === node.id;
-                    const responder = getNodeResponder(node.id, node.x, node.y);
-
-                    return (
-                      <View
-                        key={node.id}
-                        style={[
-                          styles.nodeOuter,
-                          {
-                            left: pos.x - NODE_SIZE / 2,
-                            top: pos.y - NODE_SIZE / 2,
-                            zIndex: isDragging ? 999 : isSelected ? 10 : 1,
-                          },
-                        ]}
-                        {...responder.panHandlers}
-                      >
-                        <TouchableOpacity
-                          activeOpacity={0.8}
-                          onPress={() => handleNodePress(node.id)}
-                        >
-                          <View
-                            style={[
-                              styles.nodeCircle,
-                              {
-                                borderColor: isSelected ? Colors.dark.accent : levelColor,
-                                backgroundColor: isSelected
-                                  ? `${Colors.dark.accent}30`
-                                  : `${levelColor}20`,
-                                shadowColor: isSelected ? Colors.dark.accent : levelColor,
-                                shadowOpacity: isSelected ? 0.5 : 0.25,
-                              },
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.nodeText,
-                                { color: isSelected ? '#fff' : Colors.dark.text },
-                              ]}
-                              numberOfLines={3}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.55}
-                            >
-                              {node.label}
-                            </Text>
-                          </View>
-                        </TouchableOpacity>
-                        {isSelected && (
-                          <View style={styles.nodeDot} />
-                        )}
-                      </View>
-                    );
-                  })}
-                </View>
-              </ScrollView>
-            </ScrollView>
+                {renderConnections()}
+                {currentStrategy.nodes.map((node) => renderNode(node))}
+              </View>
+            </View>
           )}
         </View>
 
-        {/* Zoom controls */}
+        {/* ---- Zoom controls ---- */}
         {hasNodes && (
-          <View style={styles.zoomControls}>
-            <TouchableOpacity style={styles.zoomButton} onPress={handleZoomIn}>
-              <ZoomIn size={20} color={Colors.dark.text} />
+          <View style={styles.zoomPanel}>
+            <TouchableOpacity style={styles.zoomBtn} onPress={handleZoomIn}>
+              <ZoomIn size={18} color={Colors.dark.text} />
             </TouchableOpacity>
-            <TouchableOpacity style={styles.zoomButton} onPress={handleZoomOut}>
-              <ZoomOut size={20} color={Colors.dark.text} />
+            <TouchableOpacity style={styles.zoomBtn} onPress={handleZoomOut}>
+              <ZoomOut size={18} color={Colors.dark.text} />
             </TouchableOpacity>
-            <TouchableOpacity style={styles.zoomButton} onPress={handleResetView}>
-              <Maximize size={20} color={Colors.dark.text} />
+            <TouchableOpacity style={styles.zoomBtn} onPress={handleResetView}>
+              <Maximize size={18} color={Colors.dark.text} />
             </TouchableOpacity>
-            <Text style={styles.zoomText}>{Math.round(scale * 100)}%</Text>
+            <Text style={styles.zoomLabel}>{Math.round(scale * 100)}%</Text>
           </View>
         )}
 
-        {/* Instructions */}
-        {!hasNodes && (
-          <View style={styles.instructionBanner}>
-            <Text style={styles.instructionText}>Tap + to add your first technique</Text>
-            <View style={styles.levelLegend}>
-              <View style={styles.legendItem}>
-                <View style={[styles.legendDot, { backgroundColor: LEVEL_COLORS.beginner }]} />
-                <Text style={styles.legendText}>Beginner</Text>
-              </View>
-              <View style={styles.legendItem}>
-                <View style={[styles.legendDot, { backgroundColor: LEVEL_COLORS.intermediate }]} />
-                <Text style={styles.legendText}>Intermediate</Text>
-              </View>
-              <View style={styles.legendItem}>
-                <View style={[styles.legendDot, { backgroundColor: LEVEL_COLORS.pro }]} />
-                <Text style={styles.legendText}>Pro</Text>
-              </View>
-            </View>
+        {/* ---- Focus mode indicator ---- */}
+        {focusMode && (
+          <View style={styles.focusIndicator}>
+            <Eye size={14} color={Colors.dark.accent} />
+            <Text style={styles.focusIndicatorText}>Focus Mode</Text>
           </View>
         )}
-        {hasNodes && !selectedNodeId && (
-          <View style={styles.instructionBanner}>
-            <Text style={styles.instructionText}>
-              Tap a node to select it, then add linked techniques. Drag nodes to reposition.
-            </Text>
+
+        {/* ---- Level legend (when empty) ---- */}
+        {!hasNodes && (
+          <View style={styles.legendBar}>
+            <Text style={styles.legendTitle}>Node colors by level:</Text>
+            <View style={styles.legendRow}>
+              {(['beginner', 'intermediate', 'pro'] as const).map((lvl) => (
+                <View key={lvl} style={styles.legendItem}>
+                  <View
+                    style={[
+                      styles.legendDot,
+                      { backgroundColor: LEVEL_COLORS[lvl] },
+                    ]}
+                  />
+                  <Text style={styles.legendText}>{lvl}</Text>
+                </View>
+              ))}
+            </View>
           </View>
         )}
       </View>
     );
   };
 
-  // --- === RENDER: Modals === ---
+  // ============================================================
+  // RENDER: Bottom panel (node details)
+  // ============================================================
+  const renderBottomPanel = () => {
+    if (!currentStrategy || !selectedNodeId) return null;
+    const node = currentStrategy.nodes.find((n) => n.id === selectedNodeId);
+    if (!node) return null;
+    const tech = techniques.find((t) => t.id === node.techniqueId);
+    const levelColor = getNodeLevelColor(node);
+    const catColor = CATEGORY_COLORS[node.category];
+
+    return (
+      <View style={styles.bottomPanel}>
+        <View style={styles.bottomPanelHandle} />
+        <View style={styles.bottomPanelContent}>
+          <View style={styles.bpRow}>
+            <View style={styles.bpLeft}>
+              <Text style={styles.bpName}>{node.label}</Text>
+              <View style={styles.bpTags}>
+                <View style={[styles.bpTag, { backgroundColor: `${catColor}20` }]}>
+                  <Text style={[styles.bpTagText, { color: catColor }]}>
+                    {node.category}
+                  </Text>
+                </View>
+                {tech?.level && (
+                  <View
+                    style={[
+                      styles.bpTag,
+                      { backgroundColor: `${levelColor}20` },
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.bpTagDot,
+                        { backgroundColor: levelColor },
+                      ]}
+                    />
+                    <Text style={[styles.bpTagText, { color: levelColor }]}>
+                      {tech.level}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            </View>
+            <View style={styles.bpActions}>
+              <TouchableOpacity
+                style={styles.bpAction}
+                onPress={() => setShowAddNodeModal(true)}
+              >
+                <GitBranch size={18} color={Colors.dark.accent} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.bpAction}
+                onPress={() => handleDeleteNode(node.id)}
+              >
+                <Trash2 size={18} color={Colors.dark.error} />
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </View>
+    );
+  };
+
+  // ============================================================
+  // RENDER: Modals
+  // ============================================================
   const renderNewStrategyModal = () => (
     <Modal visible={showNewStrategyModal} transparent animationType="fade">
       <View style={styles.modalOverlay}>
@@ -752,40 +1231,41 @@ export default function MindmapScreen() {
         ) : (
           <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.7)' }]} />
         )}
-        <View style={styles.modalContent}>
+        <View style={styles.modalCard}>
           <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>{t.mindmap.newStrategy}</Text>
+            <Text style={styles.modalTitle}>New Game Plan</Text>
             <TouchableOpacity onPress={() => setShowNewStrategyModal(false)}>
-              <X size={24} color={Colors.dark.text} />
+              <X size={22} color={Colors.dark.text} />
             </TouchableOpacity>
           </View>
           <TextInput
-            style={[styles.input, rtl && styles.inputRtl]}
-            placeholder={t.mindmap.strategyName}
+            style={styles.modalInput}
+            placeholder="Strategy name (e.g. Closed Guard System)"
             placeholderTextColor={Colors.dark.textMuted}
             value={newStrategyName}
             onChangeText={setNewStrategyName}
-            textAlign={rtl ? 'right' : 'left'}
             autoFocus
           />
           <TextInput
-            style={[styles.input, styles.inputMultiline, rtl && styles.inputRtl]}
-            placeholder={t.mindmap.descriptionOptional}
+            style={[styles.modalInput, styles.modalInputMulti]}
+            placeholder="Description (optional)"
             placeholderTextColor={Colors.dark.textMuted}
             value={newStrategyDesc}
             onChangeText={setNewStrategyDesc}
             multiline
             numberOfLines={3}
-            textAlign={rtl ? 'right' : 'left'}
           />
-          <TouchableOpacity style={styles.submitButton} onPress={handleCreateStrategy}>
+          <TouchableOpacity
+            style={styles.modalSubmit}
+            onPress={handleCreateStrategy}
+          >
             <LinearGradient
               colors={[Colors.dark.accent, Colors.dark.gradient.end]}
               start={{ x: 0, y: 0 }}
               end={{ x: 1, y: 0 }}
-              style={styles.submitButtonGradient}
+              style={styles.modalSubmitGrad}
             >
-              <Text style={styles.submitButtonText}>{t.mindmap.createStrategy}</Text>
+              <Text style={styles.modalSubmitText}>Create Game Plan</Text>
             </LinearGradient>
           </TouchableOpacity>
         </View>
@@ -796,71 +1276,101 @@ export default function MindmapScreen() {
   const renderAddNodeModal = () => (
     <Modal visible={showAddNodeModal} transparent animationType="slide">
       <View style={styles.modalOverlay}>
-        <View style={styles.addNodeModal}>
+        <View style={styles.addNodeSheet}>
           <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>{t.mindmap.addTechnique}</Text>
+            <Text style={styles.modalTitle}>Add Technique</Text>
             <TouchableOpacity onPress={() => setShowAddNodeModal(false)}>
-              <X size={24} color={Colors.dark.text} />
+              <X size={22} color={Colors.dark.text} />
             </TouchableOpacity>
           </View>
 
           {selectedNodeId && currentStrategy && (
-            <View style={styles.linkingInfo}>
-              <Text style={styles.linkingText}>
-                Linking to:{' '}
-                {currentStrategy.nodes.find((n) => n.id === selectedNodeId)?.label}
+            <View style={styles.linkInfo}>
+              <Text style={styles.linkInfoText}>
+                Linking from:{' '}
+                {currentStrategy.nodes.find((n) => n.id === selectedNodeId)?.label ??
+                  'selected node'}
               </Text>
             </View>
           )}
 
-          <ScrollView style={styles.techniquesList} showsVerticalScrollIndicator={false}>
+          <ScrollView
+            style={styles.techScroll}
+            showsVerticalScrollIndicator={false}
+          >
             {techniques.length === 0 ? (
-              <View style={styles.noTechniquesContainer}>
+              <View style={styles.noTech}>
                 <Layers size={40} color={Colors.dark.textMuted} />
-                <Text style={styles.noTechniquesTitle}>{t.mindmap.noTechniquesInVault}</Text>
-                <Text style={styles.noTechniquesText}>{t.mindmap.addTechniquesFirst}</Text>
+                <Text style={styles.noTechTitle}>No techniques in vault</Text>
+                <Text style={styles.noTechDesc}>
+                  Add techniques to your vault first, then come back to build your
+                  game plan.
+                </Text>
                 <TouchableOpacity
-                  style={styles.goToVaultButton}
+                  style={styles.goVaultBtn}
                   onPress={() => {
                     setShowAddNodeModal(false);
                     router.push('/(tabs)/vault');
                   }}
                 >
-                  <Text style={styles.goToVaultButtonText}>{t.mindmap.goToVault}</Text>
+                  <Text style={styles.goVaultBtnText}>Go to Vault</Text>
                 </TouchableOpacity>
               </View>
             ) : (
-              techniques.map((technique) => {
+              techniques.map((tech) => {
                 const isAdded = currentStrategy?.nodes.some(
-                  (n) => n.techniqueId === technique.id
+                  (n) => n.techniqueId === tech.id
                 );
-                const catColor = CATEGORY_COLORS[technique.category];
+                const catColor = CATEGORY_COLORS[tech.category];
                 const lvlColor =
-                  LEVEL_COLORS[technique.level] || LEVEL_COLORS.beginner;
+                  LEVEL_COLORS[tech.level] ?? LEVEL_COLORS.beginner;
                 return (
                   <TouchableOpacity
-                    key={technique.id}
-                    style={[styles.techniqueItem, isAdded && styles.techniqueItemDisabled]}
-                    onPress={() => !isAdded && handleAddNode(technique)}
+                    key={tech.id}
+                    style={[
+                      styles.techItem,
+                      isAdded && styles.techItemDisabled,
+                    ]}
+                    onPress={() => !isAdded && handleAddNode(tech)}
                     disabled={isAdded}
                     activeOpacity={0.7}
                   >
-                    <View style={[styles.techniqueColorBar, { backgroundColor: catColor }]} />
-                    <View style={styles.techniqueContent}>
-                      <Text style={[styles.techniqueName, rtl && styles.textRtl]}>
-                        {technique.name}
-                      </Text>
-                      <View style={styles.techniqueMetaRow}>
-                        <Text style={styles.techniqueCategory}>{technique.category}</Text>
-                        <View style={[styles.levelTag, { backgroundColor: `${lvlColor}25` }]}>
-                          <View style={[styles.levelTagDot, { backgroundColor: lvlColor }]} />
-                          <Text style={[styles.levelTagText, { color: lvlColor }]}>
-                            {technique.level}
+                    <View
+                      style={[
+                        styles.techColorBar,
+                        { backgroundColor: catColor },
+                      ]}
+                    />
+                    <View style={styles.techContent}>
+                      <Text style={styles.techName}>{tech.name}</Text>
+                      <View style={styles.techMeta}>
+                        <Text style={styles.techCat}>{tech.category}</Text>
+                        <View
+                          style={[
+                            styles.techLevel,
+                            { backgroundColor: `${lvlColor}20` },
+                          ]}
+                        >
+                          <View
+                            style={[
+                              styles.techLevelDot,
+                              { backgroundColor: lvlColor },
+                            ]}
+                          />
+                          <Text
+                            style={[
+                              styles.techLevelText,
+                              { color: lvlColor },
+                            ]}
+                          >
+                            {tech.level}
                           </Text>
                         </View>
                       </View>
                     </View>
-                    {isAdded && <Text style={styles.addedTag}>{t.mindmap.added}</Text>}
+                    {isAdded && (
+                      <Text style={styles.addedLabel}>Added</Text>
+                    )}
                   </TouchableOpacity>
                 );
               })
@@ -872,36 +1382,37 @@ export default function MindmapScreen() {
   );
 
   return (
-    <View style={styles.container}>
-      {selectedStrategyId ? renderMindMap() : renderStrategyList()}
+    <View style={styles.root}>
+      {selectedStrategyId ? renderCanvas() : renderStrategyList()}
+      {renderBottomPanel()}
       {renderNewStrategyModal()}
       {renderAddNodeModal()}
     </View>
   );
 }
 
-// --- Styles ---
+// ============================================================
+// STYLES
+// ============================================================
 const styles = StyleSheet.create({
-  container: {
+  root: {
     flex: 1,
     backgroundColor: Colors.dark.background,
   },
-  // --- List ---
+
+  // ---- Strategy List ----
   listContainer: {
     flex: 1,
     paddingHorizontal: 20,
   },
-  header: {
+  listHeader: {
     marginTop: 20,
-    marginBottom: 28,
+    marginBottom: 24,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 16,
   },
-  headerRtl: {
-    flexDirection: 'row-reverse',
-  },
-  headerIcon: {
+  listHeaderIcon: {
     width: 56,
     height: 56,
     borderRadius: 16,
@@ -909,50 +1420,43 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  headerTextRtl: {
-    alignItems: 'flex-end',
-  },
-  title: {
+  listTitle: {
     fontSize: 28,
     fontWeight: '700' as const,
     color: Colors.dark.text,
     letterSpacing: -0.5,
   },
-  subtitle: {
-    fontSize: 15,
+  listSubtitle: {
+    fontSize: 14,
     color: Colors.dark.textSecondary,
     marginTop: 2,
   },
-  textRtl: {
-    textAlign: 'right',
-  },
-  createButton: {
+  createBtn: {
     marginBottom: 24,
     borderRadius: 16,
     overflow: 'hidden',
     shadowColor: Colors.dark.accent,
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
+    shadowOpacity: 0.25,
     shadowRadius: 12,
   },
-  createButtonGradient: {
+  createBtnGrad: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 18,
+    paddingVertical: 16,
     gap: 10,
   },
-  createButtonText: {
-    fontSize: 17,
+  createBtnText: {
+    fontSize: 16,
     fontWeight: '600' as const,
     color: Colors.dark.background,
   },
   emptyState: {
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 60,
+    paddingVertical: 80,
   },
-  emptyIconContainer: {
+  emptyCircle: {
     width: 100,
     height: 100,
     borderRadius: 50,
@@ -962,185 +1466,190 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   emptyTitle: {
-    fontSize: 22,
+    fontSize: 20,
     fontWeight: '700' as const,
     color: Colors.dark.text,
   },
-  emptyText: {
-    fontSize: 15,
+  emptyDesc: {
+    fontSize: 14,
     color: Colors.dark.textSecondary,
     textAlign: 'center',
     marginTop: 10,
     paddingHorizontal: 40,
-    lineHeight: 22,
+    lineHeight: 21,
   },
-  strategiesList: {
-    gap: 14,
-    paddingBottom: 120,
+  cardList: {
+    gap: 12,
   },
-  strategyCardWrapper: {
+  cardWrap: {
     borderRadius: 18,
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: Colors.dark.cardBorder,
     backgroundColor: Colors.dark.surface,
   },
-  strategyCardGradient: {
-    padding: 16,
+  cardGrad: {
+    padding: 14,
   },
-  strategyCard: {
+  card: {
     flexDirection: 'row',
     alignItems: 'center',
   },
-  strategyCardRtl: {
-    flexDirection: 'row-reverse',
-  },
-  strategyIconContainer: {
-    width: 48,
-    height: 48,
-    borderRadius: 14,
-    backgroundColor: Colors.dark.surfaceLight,
+  cardIcon: {
+    width: 46,
+    height: 46,
+    borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  strategyInfo: {
+  cardInfo: {
     flex: 1,
     marginLeft: 14,
   },
-  strategyInfoRtl: {
-    marginLeft: 0,
-    marginRight: 14,
-    alignItems: 'flex-end',
-  },
-  strategyName: {
-    fontSize: 17,
+  cardName: {
+    fontSize: 16,
     fontWeight: '600' as const,
     color: Colors.dark.text,
   },
-  strategyDesc: {
-    fontSize: 13,
+  cardDesc: {
+    fontSize: 12,
     color: Colors.dark.textSecondary,
     marginTop: 2,
   },
-  strategyMeta: {
+  cardMeta: {
     flexDirection: 'row',
-    marginTop: 10,
-    gap: 8,
+    marginTop: 8,
+    gap: 6,
   },
-  strategyMetaRtl: {
-    flexDirection: 'row-reverse',
-  },
-  metaBadge: {
+  metaPill: {
     backgroundColor: Colors.dark.surfaceLight,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 7,
   },
-  metaBadgeText: {
-    fontSize: 11,
+  metaPillText: {
+    fontSize: 10,
     color: Colors.dark.textMuted,
     fontWeight: '500' as const,
   },
-  strategyActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  strategyActionsRtl: {
-    flexDirection: 'row-reverse',
-  },
-  deleteButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+  cardDelete: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
     backgroundColor: `${Colors.dark.error}15`,
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: 8,
   },
-  // --- Canvas ---
-  canvasContainer: {
+
+  // ---- Canvas ----
+  canvasRoot: {
     flex: 1,
   },
   canvasHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
     borderBottomWidth: 1,
     borderBottomColor: Colors.dark.cardBorder,
     backgroundColor: Colors.dark.surface,
+    gap: 10,
   },
-  backButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
+  canvasBackBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
     backgroundColor: Colors.dark.surfaceLight,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  canvasTitle: {
+  canvasHeaderCenter: {
     flex: 1,
-    marginHorizontal: 14,
   },
-  canvasTitleText: {
-    fontSize: 18,
+  canvasTitle: {
+    fontSize: 16,
     fontWeight: '700' as const,
     color: Colors.dark.text,
   },
   canvasSubtitle: {
-    fontSize: 12,
+    fontSize: 11,
     color: Colors.dark.textMuted,
-    marginTop: 2,
+    marginTop: 1,
   },
-  addNodeButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
+  focusBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: Colors.dark.surfaceLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: Colors.dark.cardBorder,
+  },
+  focusBtnActive: {
+    backgroundColor: Colors.dark.accent,
+    borderColor: Colors.dark.accent,
+  },
+  addBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
     backgroundColor: Colors.dark.accent,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  addNodeButtonDisabled: {
+  addBtnDisabled: {
     backgroundColor: Colors.dark.surfaceLight,
   },
-  selectedNodeBar: {
+  selBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    backgroundColor: `${Colors.dark.accent}12`,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    backgroundColor: `${Colors.dark.accent}0A`,
     borderBottomWidth: 1,
     borderBottomColor: Colors.dark.cardBorder,
   },
-  selectedNodeText: {
-    fontSize: 13,
-    color: Colors.dark.accent,
-    fontWeight: '500' as const,
-    flex: 1,
-    marginRight: 12,
-  },
-  selectedNodeActions: {
+  selBarLeft: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
+    flex: 1,
   },
-  selectedNodeAction: {
-    width: 32,
-    height: 32,
+  selBarDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  selBarText: {
+    fontSize: 13,
+    color: Colors.dark.text,
+    fontWeight: '500' as const,
+  },
+  selBarActions: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  selBarBtn: {
+    width: 30,
+    height: 30,
     borderRadius: 8,
     backgroundColor: Colors.dark.surface,
     alignItems: 'center',
     justifyContent: 'center',
   },
+
+  // ---- Canvas viewport ----
   canvasArea: {
     flex: 1,
     overflow: 'hidden',
+    backgroundColor: '#0A0A0C',
   },
-  canvasScrollH: {
+  canvasViewport: {
     flex: 1,
-  },
-  canvasScrollV: {
-    flex: 1,
+    overflow: 'hidden',
   },
   canvasContent: {
     width: CANVAS_SIZE,
@@ -1158,98 +1667,93 @@ const styles = StyleSheet.create({
     borderColor: Colors.dark.cardBorder,
     borderStyle: 'dashed',
   },
-  emptyCanvasContent: {
+  emptyCanvasInner: {
     alignItems: 'center',
-    gap: 12,
+    gap: 14,
   },
-  emptyCanvasText: {
-    fontSize: 15,
+  emptyCanvasTitle: {
+    fontSize: 18,
+    fontWeight: '700' as const,
+    color: Colors.dark.text,
+  },
+  emptyCanvasDesc: {
+    fontSize: 13,
     color: Colors.dark.textSecondary,
     textAlign: 'center',
     paddingHorizontal: 40,
+    lineHeight: 19,
   },
-  nodeOuter: {
+
+  // ---- Zoom ----
+  zoomPanel: {
     position: 'absolute',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  nodeCircle: {
-    width: NODE_SIZE,
-    height: NODE_SIZE,
-    borderRadius: NODE_SIZE / 2,
-    borderWidth: 3,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 8,
-    shadowOffset: { width: 0, height: 2 },
-    shadowRadius: 4,
-    elevation: 4,
-  },
-  nodeText: {
-    fontSize: 11,
-    fontWeight: '700' as const,
-    textAlign: 'center',
-    lineHeight: 14,
-  },
-  nodeDot: {
-    position: 'absolute',
-    bottom: -5,
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: Colors.dark.accent,
-    borderWidth: 2,
-    borderColor: Colors.dark.background,
-  },
-  zoomControls: {
-    position: 'absolute',
-    right: 16,
-    top: 140,
+    right: 12,
+    top: 130,
     backgroundColor: Colors.dark.surface,
     borderRadius: 12,
-    padding: 6,
-    gap: 6,
-    zIndex: 100,
+    padding: 5,
+    gap: 4,
     borderWidth: 1,
     borderColor: Colors.dark.cardBorder,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 4,
-    elevation: 4,
+    shadowOpacity: 0.3,
+    shadowRadius: 6,
+    elevation: 5,
   },
-  zoomButton: {
-    width: 36,
-    height: 36,
+  zoomBtn: {
+    width: 34,
+    height: 34,
     borderRadius: 8,
     backgroundColor: Colors.dark.surfaceLight,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  zoomText: {
-    fontSize: 10,
+  zoomLabel: {
+    fontSize: 9,
     color: Colors.dark.textMuted,
     textAlign: 'center',
     fontWeight: '600' as const,
   },
-  instructionBanner: {
+
+  // ---- Focus indicator ----
+  focusIndicator: {
+    position: 'absolute',
+    left: 16,
+    bottom: 80,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: `${Colors.dark.accent}20`,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: `${Colors.dark.accent}30`,
+  },
+  focusIndicatorText: {
+    fontSize: 12,
+    fontWeight: '600' as const,
+    color: Colors.dark.accent,
+  },
+
+  // ---- Legend ----
+  legendBar: {
     backgroundColor: Colors.dark.surfaceLight,
     paddingVertical: 10,
     paddingHorizontal: 20,
     borderTopWidth: 1,
     borderTopColor: Colors.dark.cardBorder,
   },
-  instructionText: {
-    fontSize: 13,
+  legendTitle: {
+    fontSize: 11,
     color: Colors.dark.textMuted,
-    textAlign: 'center',
-    fontWeight: '500' as const,
+    fontWeight: '600' as const,
+    marginBottom: 6,
   },
-  levelLegend: {
+  legendRow: {
     flexDirection: 'row',
-    justifyContent: 'center',
     gap: 16,
-    marginTop: 8,
   },
   legendItem: {
     flexDirection: 'row',
@@ -1257,22 +1761,233 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   legendDot: {
-    width: 10,
-    height: 10,
+    width: 9,
+    height: 9,
     borderRadius: 5,
   },
   legendText: {
-    fontSize: 11,
+    fontSize: 10,
     color: Colors.dark.textMuted,
+    textTransform: 'capitalize',
   },
-  // --- Modals ---
+
+  // ---- Bottom panel ----
+  bottomPanel: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: Colors.dark.surface,
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    borderTopWidth: 1,
+    borderColor: Colors.dark.cardBorder,
+    paddingBottom: 30,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 10,
+    elevation: 10,
+  },
+  bottomPanelHandle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: Colors.dark.textMuted,
+    alignSelf: 'center',
+    marginTop: 10,
+    marginBottom: 6,
+  },
+  bottomPanelContent: {
+    paddingHorizontal: 18,
+  },
+  bpRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  bpLeft: {
+    flex: 1,
+  },
+  bpName: {
+    fontSize: 18,
+    fontWeight: '700' as const,
+    color: Colors.dark.text,
+  },
+  bpTags: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 8,
+  },
+  bpTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+    gap: 5,
+  },
+  bpTagText: {
+    fontSize: 11,
+    fontWeight: '600' as const,
+    textTransform: 'capitalize',
+  },
+  bpTagDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  bpActions: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  bpAction: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: Colors.dark.surfaceLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  // ---- Node shapes ----
+  nodeContainer: {
+    position: 'absolute',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  nodeLabel: {
+    fontSize: 10,
+    fontWeight: '700' as const,
+    color: Colors.dark.text,
+    textAlign: 'center',
+    lineHeight: 13,
+    paddingHorizontal: 6,
+  },
+  nodeLabelSmall: {
+    fontSize: 9,
+    fontWeight: '700' as const,
+    color: Colors.dark.text,
+    textAlign: 'center',
+    lineHeight: 12,
+    paddingHorizontal: 4,
+  },
+  nodeLabelTiny: {
+    fontSize: 9,
+    fontWeight: '700' as const,
+    color: Colors.dark.text,
+    textAlign: 'center',
+    marginLeft: 4,
+  },
+  nodeIconRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginBottom: 4,
+  },
+  aGameBadge: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#FFD700',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  aGameText: {
+    fontSize: 10,
+    fontWeight: '800' as const,
+    color: '#000',
+  },
+
+  // Position node (rounded rect)
+  positionNode: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 3,
+    shadowOffset: { width: 0, height: 2 },
+    shadowRadius: 6,
+    shadowOpacity: 0.3,
+    elevation: 5,
+    paddingHorizontal: 8,
+  },
+
+  // Submission node (circle)
+  submissionNode: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 3,
+    shadowOffset: { width: 0, height: 2 },
+    shadowRadius: 6,
+    shadowOpacity: 0.3,
+    elevation: 5,
+    gap: 3,
+  },
+
+  // Sweep node (diamond via rotation)
+  sweepNode: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 3,
+    shadowOffset: { width: 0, height: 2 },
+    shadowRadius: 6,
+    shadowOpacity: 0.3,
+    elevation: 5,
+    transform: [{ rotate: '45deg' }],
+  },
+  diamondInner: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    transform: [{ rotate: '-45deg' }],
+    width: '100%',
+    height: '100%',
+  },
+
+  // Escape node (hexagon via SVG)
+  escapeWrapper: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  escapeContent: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    zIndex: 1,
+  },
+
+  // Transition node (pill)
+  transitionNode: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2.5,
+    shadowOffset: { width: 0, height: 1 },
+    shadowRadius: 4,
+    shadowOpacity: 0.2,
+    elevation: 3,
+    paddingHorizontal: 10,
+    gap: 5,
+  },
+
+  selectionDot: {
+    position: 'absolute',
+    bottom: -6,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    borderWidth: 2,
+    borderColor: Colors.dark.background,
+  },
+
+  // ---- Modals ----
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.7)',
     justifyContent: 'center',
     alignItems: 'center',
   },
-  modalContent: {
+  modalCard: {
     width: SCREEN_WIDTH - 48,
     backgroundColor: Colors.dark.surface,
     borderRadius: 24,
@@ -1284,47 +1999,46 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 24,
+    marginBottom: 20,
   },
   modalTitle: {
-    fontSize: 22,
+    fontSize: 20,
     fontWeight: '700' as const,
     color: Colors.dark.text,
   },
-  input: {
+  modalInput: {
     backgroundColor: Colors.dark.surfaceLight,
     borderRadius: 14,
-    paddingHorizontal: 18,
-    paddingVertical: 16,
-    fontSize: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    fontSize: 15,
     color: Colors.dark.text,
-    marginBottom: 14,
+    marginBottom: 12,
     borderWidth: 1,
     borderColor: Colors.dark.cardBorder,
   },
-  inputRtl: {
-    textAlign: 'right',
-  },
-  inputMultiline: {
-    height: 90,
+  modalInputMulti: {
+    height: 80,
     textAlignVertical: 'top',
-    paddingTop: 16,
+    paddingTop: 14,
   },
-  submitButton: {
+  modalSubmit: {
     borderRadius: 14,
     overflow: 'hidden',
-    marginTop: 8,
+    marginTop: 6,
   },
-  submitButtonGradient: {
-    paddingVertical: 18,
+  modalSubmitGrad: {
+    paddingVertical: 16,
     alignItems: 'center',
   },
-  submitButtonText: {
-    fontSize: 17,
+  modalSubmitText: {
+    fontSize: 16,
     fontWeight: '600' as const,
     color: Colors.dark.background,
   },
-  addNodeModal: {
+
+  // ---- Add node sheet ----
+  addNodeSheet: {
     position: 'absolute',
     bottom: 0,
     left: 0,
@@ -1333,114 +2047,112 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
     maxHeight: SCREEN_HEIGHT * 0.7,
-    padding: 24,
+    padding: 22,
     borderWidth: 1,
     borderColor: Colors.dark.cardBorder,
   },
-  linkingInfo: {
-    backgroundColor: `${Colors.dark.accent}15`,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
+  linkInfo: {
+    backgroundColor: `${Colors.dark.accent}12`,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
     borderRadius: 10,
-    marginBottom: 12,
+    marginBottom: 10,
   },
-  linkingText: {
-    fontSize: 13,
+  linkInfoText: {
+    fontSize: 12,
     color: Colors.dark.accent,
     fontWeight: '500' as const,
   },
-  techniquesList: {
-    marginTop: 8,
+  techScroll: {
+    marginTop: 6,
   },
-  techniqueItem: {
+  techItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 10,
+    marginBottom: 8,
     backgroundColor: Colors.dark.surfaceLight,
     borderRadius: 14,
     overflow: 'hidden',
   },
-  techniqueItemDisabled: {
-    opacity: 0.45,
+  techItemDisabled: {
+    opacity: 0.4,
   },
-  techniqueColorBar: {
+  techColorBar: {
     width: 4,
     alignSelf: 'stretch',
   },
-  techniqueContent: {
+  techContent: {
     flex: 1,
-    padding: 14,
+    padding: 13,
   },
-  techniqueName: {
-    fontSize: 15,
+  techName: {
+    fontSize: 14,
     fontWeight: '600' as const,
     color: Colors.dark.text,
   },
-  techniqueMetaRow: {
+  techMeta: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 5,
-    gap: 10,
+    marginTop: 4,
+    gap: 8,
   },
-  techniqueCategory: {
-    fontSize: 12,
-    color: Colors.dark.textMuted,
-    textTransform: 'capitalize',
-  },
-  levelTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    gap: 4,
-  },
-  levelTagDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  levelTagText: {
-    fontSize: 10,
-    fontWeight: '600' as const,
-    textTransform: 'capitalize',
-  },
-  addedTag: {
+  techCat: {
     fontSize: 11,
     color: Colors.dark.textMuted,
-    fontStyle: 'italic',
-    marginRight: 14,
+    textTransform: 'capitalize',
   },
-  noTechniquesContainer: {
-    paddingVertical: 40,
+  techLevel: {
+    flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 5,
+    gap: 4,
   },
-  noTechniquesTitle: {
-    fontSize: 17,
+  techLevelDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 3,
+  },
+  techLevelText: {
+    fontSize: 9,
+    fontWeight: '600' as const,
+    textTransform: 'capitalize',
+  },
+  addedLabel: {
+    fontSize: 10,
+    color: Colors.dark.textMuted,
+    fontStyle: 'italic',
+    marginRight: 12,
+  },
+  noTech: {
+    paddingVertical: 36,
+    alignItems: 'center',
+    gap: 10,
+  },
+  noTechTitle: {
+    fontSize: 16,
     fontWeight: '600' as const,
     color: Colors.dark.text,
-    marginTop: 8,
+    marginTop: 6,
   },
-  noTechniquesText: {
-    fontSize: 14,
+  noTechDesc: {
+    fontSize: 13,
     color: Colors.dark.textSecondary,
     textAlign: 'center',
     paddingHorizontal: 20,
+    lineHeight: 18,
   },
-  goToVaultButton: {
+  goVaultBtn: {
     backgroundColor: Colors.dark.accent,
-    paddingHorizontal: 24,
-    paddingVertical: 12,
+    paddingHorizontal: 22,
+    paddingVertical: 11,
     borderRadius: 12,
-    marginTop: 8,
+    marginTop: 6,
   },
-  goToVaultButtonText: {
-    fontSize: 15,
+  goVaultBtnText: {
+    fontSize: 14,
     fontWeight: '600' as const,
     color: Colors.dark.background,
-  },
-  bottomPadding: {
-    height: 40,
   },
 });

@@ -63,6 +63,8 @@ export interface GameStats {
   sweep: number;
 }
 
+export type ConnectionStyle = 'solid' | 'dashed' | 'glowing' | 'danger';
+
 export interface MindmapNode {
   id: string;
   techniqueId: string;
@@ -70,6 +72,8 @@ export interface MindmapNode {
   y: number;
   label: string;
   category: TechniqueCategory;
+  confidence?: number;
+  isAGame?: boolean;
 }
 
 export interface MindmapConnection {
@@ -77,6 +81,7 @@ export interface MindmapConnection {
   fromNodeId: string;
   toNodeId: string;
   label?: string;
+  style?: ConnectionStyle;
 }
 
 export interface Strategy {
@@ -87,4 +92,5 @@ export interface Strategy {
   connections: MindmapConnection[];
   createdAt: string;
   updatedAt: string;
+  focusNodeId?: string;
 }
