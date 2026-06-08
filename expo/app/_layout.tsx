@@ -10,6 +10,20 @@ import { trpc, trpcClient } from "@/lib/trpc";
 
 SplashScreen.preventAutoHideAsync();
 
+// Log any uncaught JS error to the Metro terminal (helps diagnose crashes).
+const g = global as unknown as {
+  ErrorUtils?: {
+    getGlobalHandler?: () => (e: unknown, fatal?: boolean) => void;
+    setGlobalHandler?: (h: (e: unknown, fatal?: boolean) => void) => void;
+  };
+};
+const prevHandler = g.ErrorUtils?.getGlobalHandler?.();
+g.ErrorUtils?.setGlobalHandler?.((error: unknown, isFatal?: boolean) => {
+  const e = error as { message?: string; stack?: string };
+  console.log(`\n💥 [GlobalError]${isFatal ? ' (fatal)' : ''} ${e?.message}\n${e?.stack ?? ''}\n`);
+  prevHandler?.(error, isFatal);
+});
+
 const queryClient = new QueryClient();
 
 function RootLayoutNav() {
