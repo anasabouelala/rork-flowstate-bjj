@@ -85,7 +85,7 @@ export default function AddSessionScreen() {
         </TouchableOpacity>
         <Text style={styles.title}>{t.addSession.addSession}</Text>
         <TouchableOpacity style={styles.saveButton} onPress={handleSave}>
-          <Check size={22} color={Colors.dark.background} />
+          <Check size={22} color={Colors.dark.onAccent} />
         </TouchableOpacity>
       </View>
 
@@ -413,7 +413,7 @@ const styles = StyleSheet.create({
     color: Colors.dark.textSecondary,
   },
   durationTextActive: {
-    color: Colors.dark.background,
+    color: Colors.dark.onAccent,
   },
   customDuration: {
     flexDirection: 'row',

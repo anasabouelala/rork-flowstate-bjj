@@ -1,44 +1,48 @@
+// ACTIVE THEME = "Tatami" BJJ design system: warm espresso surfaces lit by
+// championship gold, bone/cream text. Key stays named `dark` so the ~hundreds of
+// `Colors.dark.*` call sites need no changes — only the values changed.
 export default {
   dark: {
-    background: '#0D0D0F',
-    surface: '#16161A',
-    surfaceLight: '#1E1E24',
-    card: 'rgba(30, 30, 36, 0.7)',
-    cardBorder: 'rgba(255, 255, 255, 0.08)',
-    text: '#FFFFFF',
-    textSecondary: '#9898A0',
-    textMuted: '#5C5C66',
-    accent: '#00D4FF',
-    accentGreen: '#39FF14',
-    accentPurple: '#8B5CF6',
-    accentOrange: '#FF6B35',
+    background: '#14110C', // ink-950 — warm espresso app bg
+    surface: '#221D16', // ink-850 — card
+    surfaceLight: '#2A241B', // ink-800 — input / chip / hover
+    card: '#221D16',
+    cardBorder: 'rgba(240,233,216,0.10)', // translucent bone hairline
+    text: '#FAF6EC', // bone-100 — strong heading
+    textSecondary: '#CFC5AE', // bone-300
+    textMuted: '#A1957B', // bone-400
+    onAccent: '#1A1306', // text-on-gold (dark text on the gold accent)
+    accent: '#E9BC3F', // championship gold (gold-500)
+    accentGreen: '#3FB97A', // success
+    accentPurple: '#7C4DD6', // purple belt / accent
+    accentOrange: '#E8A33D', // amber / gi
     gradient: {
-      start: '#00D4FF',
-      end: '#0095B3',
+      start: '#F2CE55', // gold-400
+      end: '#E9BC3F', // gold-500
     },
-    success: '#10B981',
-    warning: '#F59E0B',
-    error: '#EF4444',
-    gi: '#00D4FF',
-    noGi: '#39FF14',
+    success: '#3FB97A',
+    warning: '#E8A33D',
+    error: '#E5544B',
+    gi: '#E8A33D', // amber
+    noGi: '#5B8DEF', // info blue
   },
   belt: {
-    white: '#F5F5F5',
-    blue: '#1E90FF',
-    purple: '#8B5CF6',
-    brown: '#8B4513',
-    black: '#1A1A1A',
+    white: '#ECE6D6',
+    blue: '#2E6FD4',
+    purple: '#7C4DD6',
+    brown: '#7A4A24',
+    black: '#15120E',
   },
   intensity: {
-    low: '#10B981',
-    medium: '#F59E0B',
-    high: '#EF4444',
+    low: '#3FB97A',
+    medium: '#E8A33D',
+    high: '#E5544B',
   },
   heatMap: {
-    level0: '#1E1E24',
-    level1: '#0A4D5C',
-    level2: '#0A7A8C',
-    level3: '#00A8BD',
-    level4: '#00D4FF',
+    level0: '#3A3225', // empty cell — visibly distinct from the card surface (#221D16)
+    level1: '#6B4E1C',
+    level2: '#9A731F',
+    level3: '#C99A2E',
+    level4: '#E9BC3F',
   },
 };

@@ -1,9 +1,33 @@
-import React, { useMemo } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import React, { useMemo, useRef, useEffect } from 'react';
+import { View, Text, StyleSheet, Animated, Platform } from 'react-native';
 import Colors from '@/constants/colors';
+
+const USE_NATIVE = Platform.OS !== 'web';
 
 interface HeatMapCalendarProps {
   trainingDays: Record<string, number>;
+}
+
+// each cell pops in with a diagonal delay so the grid ripples open
+function DaySquare({ color, active, delay }: { color: string; active: boolean; delay: number }) {
+  const a = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const run = Animated.sequence([
+      Animated.delay(delay),
+      Animated.spring(a, { toValue: 1, friction: 6, tension: 90, useNativeDriver: USE_NATIVE }),
+    ]);
+    run.start();
+    return () => run.stop();
+  }, [a, delay]);
+  return (
+    <Animated.View
+      style={[
+        styles.day,
+        { backgroundColor: color, opacity: a, transform: [{ scale: a }] },
+        active && styles.activeDay,
+      ]}
+    />
+  );
 }
 
 export default function HeatMapCalendar({ trainingDays }: HeatMapCalendarProps) {
@@ -57,13 +81,11 @@ export default function HeatMapCalendar({ trainingDays }: HeatMapCalendarProps) 
         {weeks.map((week, weekIndex) => (
           <View key={weekIndex} style={styles.week}>
             {week.map((day, dayIndex) => (
-              <View
+              <DaySquare
                 key={`${weekIndex}-${dayIndex}`}
-                style={[
-                  styles.day,
-                  { backgroundColor: getColor(day.level) },
-                  day.level > 0 && styles.activeDay,
-                ]}
+                color={getColor(day.level)}
+                active={day.level > 0}
+                delay={(weekIndex + dayIndex) * 13}
               />
             ))}
           </View>

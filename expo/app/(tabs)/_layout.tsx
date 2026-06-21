@@ -41,7 +41,7 @@ export default function TabLayout() {
 
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
-      <View style={styles.content}>
+      <View style={[styles.content, { paddingBottom: 96 + Math.max(insets.bottom, 10) }]}>
         {renderScreen()}
       </View>
       <FloatingDock activeTab={activeTab} onTabPress={handleTabPress} />

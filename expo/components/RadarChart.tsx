@@ -1,8 +1,10 @@
-import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
-import Svg, { Polygon, Line, Circle, Text as SvgText } from 'react-native-svg';
+import React, { useEffect, useRef } from 'react';
+import { View, StyleSheet, Animated } from 'react-native';
+import Svg, { Polygon, Line, Circle, Text as SvgText, G } from 'react-native-svg';
 import Colors from '@/constants/colors';
 import { GameStats } from '@/types';
+
+const AnimatedG = Animated.createAnimatedComponent(G);
 
 interface RadarChartProps {
   stats: GameStats;
@@ -22,6 +24,13 @@ export default function RadarChart({ stats, size = 200 }: RadarChartProps) {
   const center = size / 2;
   const radius = (size - 60) / 2;
   const levels = 4;
+
+  // the plotted shape blooms out from the centre on mount (drives SVG props,
+  // so it stays on the JS driver)
+  const grow = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.spring(grow, { toValue: 1, friction: 7, tension: 45, useNativeDriver: false }).start();
+  }, [grow]);
 
   const maxValue = Math.max(...Object.values(stats), 5);
 
@@ -89,25 +98,27 @@ export default function RadarChart({ stats, size = 200 }: RadarChartProps) {
           );
         })}
 
-        <Polygon
-          points={dataPoints}
-          fill={`${Colors.dark.accent}40`}
-          stroke={Colors.dark.accent}
-          strokeWidth={2}
-        />
+        <AnimatedG scale={grow} originX={center} originY={center} opacity={grow}>
+          <Polygon
+            points={dataPoints}
+            fill={`${Colors.dark.accent}40`}
+            stroke={Colors.dark.accent}
+            strokeWidth={2}
+          />
 
-        {categories.map((cat, i) => {
-          const point = getPoint(i, stats[cat.key as keyof GameStats]);
-          return (
-            <Circle
-              key={i}
-              cx={point.x}
-              cy={point.y}
-              r={4}
-              fill={Colors.dark.accent}
-            />
-          );
-        })}
+          {categories.map((cat, i) => {
+            const point = getPoint(i, stats[cat.key as keyof GameStats]);
+            return (
+              <Circle
+                key={i}
+                cx={point.x}
+                cy={point.y}
+                r={4}
+                fill={Colors.dark.accent}
+              />
+            );
+          })}
+        </AnimatedG>
 
         {categories.map((cat, i) => {
           const labelPoint = getLabelPoint(i);
