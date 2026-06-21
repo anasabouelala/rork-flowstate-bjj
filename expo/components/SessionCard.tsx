@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { Clock, Flame, Users, Target, Trash2, Edit3 } from 'lucide-react-native';
 import Colors from '@/constants/colors';
 import { TrainingSession } from '@/types';
+import { PressableScale } from '@/components/motion';
 
 interface SessionCardProps {
   session: TrainingSession;
@@ -37,7 +38,7 @@ export default function SessionCard({ session, onPress, onEdit, onDelete }: Sess
   };
 
   return (
-    <TouchableOpacity style={styles.container} onPress={onPress} activeOpacity={0.7}>
+    <PressableScale style={styles.container} onPress={onPress} scaleTo={0.97}>
       <View style={styles.header}>
         <View style={styles.dateContainer}>
           <Text style={styles.date}>{formatDate(session.date)}</Text>
@@ -95,7 +96,7 @@ export default function SessionCard({ session, onPress, onEdit, onDelete }: Sess
       {session.notes && (
         <Text style={styles.notes} numberOfLines={1}>{session.notes}</Text>
       )}
-    </TouchableOpacity>
+    </PressableScale>
   );
 }
 

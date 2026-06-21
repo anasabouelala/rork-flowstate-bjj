@@ -1,8 +1,11 @@
-import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Linking } from 'react-native';
+import React, { useRef } from 'react';
+import { View, Text, StyleSheet, TouchableOpacity, Linking, Animated, Platform } from 'react-native';
 import { ExternalLink, Heart, Trash2 } from 'lucide-react-native';
 import Colors from '@/constants/colors';
 import { Technique, TechniqueCategory, TechniqueLevel } from '@/types';
+import { PressableScale } from '@/components/motion';
+
+const USE_NATIVE = Platform.OS !== 'web';
 
 interface TechniqueCardProps {
   technique: Technique;
@@ -48,10 +51,20 @@ export default function TechniqueCard({ technique, onToggleFavorite, onDelete, o
     }
   };
 
+  const heartScale = useRef(new Animated.Value(1)).current;
+  const handleFav = () => {
+    // a little overshoot pop confirms the tap, then settles
+    Animated.sequence([
+      Animated.spring(heartScale, { toValue: 1.4, friction: 3, tension: 220, useNativeDriver: USE_NATIVE }),
+      Animated.spring(heartScale, { toValue: 1, friction: 4, tension: 180, useNativeDriver: USE_NATIVE }),
+    ]).start();
+    onToggleFavorite();
+  };
+
   const level = technique.level || 'beginner';
 
   return (
-    <TouchableOpacity style={styles.container} onPress={onEdit} activeOpacity={0.7}>
+    <PressableScale style={styles.container} onPress={onEdit} scaleTo={0.96}>
       <View style={styles.content}>
         <View style={styles.header}>
           <View style={[styles.categoryBadge, { backgroundColor: `${categoryColors[technique.category]}20` }]}>
@@ -60,12 +73,14 @@ export default function TechniqueCard({ technique, onToggleFavorite, onDelete, o
             </Text>
           </View>
           <View style={styles.actions}>
-            <TouchableOpacity onPress={onToggleFavorite} style={styles.actionButton} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-              <Heart
-                size={18}
-                color={technique.isFavorite ? Colors.dark.error : Colors.dark.textMuted}
-                fill={technique.isFavorite ? Colors.dark.error : 'transparent'}
-              />
+            <TouchableOpacity onPress={handleFav} style={styles.actionButton} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <Animated.View style={{ transform: [{ scale: heartScale }] }}>
+                <Heart
+                  size={18}
+                  color={technique.isFavorite ? Colors.dark.error : Colors.dark.textMuted}
+                  fill={technique.isFavorite ? Colors.dark.error : 'transparent'}
+                />
+              </Animated.View>
             </TouchableOpacity>
             <TouchableOpacity onPress={onDelete} style={styles.actionButton} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
               <Trash2 size={18} color={Colors.dark.textMuted} />
@@ -96,7 +111,7 @@ export default function TechniqueCard({ technique, onToggleFavorite, onDelete, o
           )}
         </View>
       </View>
-    </TouchableOpacity>
+    </PressableScale>
   );
 }
 

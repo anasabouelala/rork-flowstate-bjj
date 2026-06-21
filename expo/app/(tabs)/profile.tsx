@@ -23,6 +23,8 @@ import { useApp } from '@/context/AppContext';
 import { useLanguage } from '@/context/LanguageContext';
 import GlassCard from '@/components/GlassCard';
 import BeltBadge from '@/components/BeltBadge';
+import { Entrance, PressableScale } from '@/components/motion';
+import { Fonts } from '@/lib/typography';
 import { BeltRank } from '@/types';
 import { Language } from '@/constants/translations';
 
@@ -84,52 +86,60 @@ export default function ProfileScreen() {
 
   return (
     <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
-      <View style={[styles.header, rtl && styles.headerRtl]}>
-        <Text style={[styles.title, rtl && styles.textRtl]}>{t.profile.profile}</Text>
-        <TouchableOpacity style={styles.settingsButton}>
-          <Settings size={22} color={Colors.dark.textSecondary} />
-        </TouchableOpacity>
-      </View>
-
-      <View style={styles.profileSection}>
-        <View style={styles.avatarContainer}>
-          <Image source={{ uri: user.avatarUrl }} style={styles.avatar} />
-          <View style={styles.editBadge}>
-            <Text style={styles.editBadgeText}>{t.common.edit}</Text>
-          </View>
+      <Entrance from="top">
+        <View style={[styles.header, rtl && styles.headerRtl]}>
+          <Text style={[styles.title, rtl && styles.textRtl]}>{t.profile.profile}</Text>
+          <TouchableOpacity style={styles.settingsButton}>
+            <Settings size={22} color={Colors.dark.textSecondary} />
+          </TouchableOpacity>
         </View>
-        <Text style={styles.name}>{user.name}</Text>
-        {user.academy && <Text style={styles.academy}>{user.academy}</Text>}
-      </View>
+      </Entrance>
 
+      <Entrance from="scale">
+        <View style={styles.profileSection}>
+          <View style={styles.avatarContainer}>
+            <Image source={{ uri: user.avatarUrl }} style={styles.avatar} />
+            <View style={styles.editBadge}>
+              <Text style={styles.editBadgeText}>{t.common.edit}</Text>
+            </View>
+          </View>
+          <Text style={styles.name}>{user.name}</Text>
+          {user.academy && <Text style={styles.academy}>{user.academy}</Text>}
+        </View>
+      </Entrance>
+
+      <Entrance index={1}>
       <GlassCard style={styles.beltCard}>
         <Text style={styles.cardLabel}>{t.profile.currentRank}</Text>
         <View style={styles.beltRow}>
-          <TouchableOpacity
+          <PressableScale
             style={styles.beltArrow}
             onPress={() => handleBeltChange('down')}
           >
             <Text style={styles.arrowText}>◀</Text>
-          </TouchableOpacity>
+          </PressableScale>
           <View style={styles.beltCenter}>
-            <BeltBadge rank={user.beltRank} stripes={user.stripes} size="large" />
+            <Entrance key={user.beltRank} from="scale">
+              <BeltBadge rank={user.beltRank} stripes={user.stripes} size="large" />
+            </Entrance>
             <Text style={styles.beltName}>
               {getBeltName(user.beltRank)} {t.dashboard.belt}
             </Text>
           </View>
-          <TouchableOpacity
+          <PressableScale
             style={styles.beltArrow}
             onPress={() => handleBeltChange('up')}
           >
             <Text style={styles.arrowText}>▶</Text>
-          </TouchableOpacity>
+          </PressableScale>
         </View>
         <View style={styles.stripesSection}>
           <Text style={styles.stripesLabel}>{t.profile.stripes}</Text>
           <View style={styles.stripesRow}>
             {[0, 1, 2, 3, 4].map((stripe) => (
-              <TouchableOpacity
+              <PressableScale
                 key={stripe}
+                scaleTo={0.88}
                 style={[
                   styles.stripeButton,
                   user.stripes >= stripe && stripe > 0 && styles.stripeActive,
@@ -142,34 +152,42 @@ export default function ProfileScreen() {
                 ]}>
                   {stripe}
                 </Text>
-              </TouchableOpacity>
+              </PressableScale>
             ))}
           </View>
         </View>
       </GlassCard>
+      </Entrance>
 
       <View style={styles.statsGrid}>
-        <GlassCard style={styles.statCard}>
-          <Calendar size={20} color={Colors.dark.accent} />
-          <Text style={styles.statValue}>{calculateJourneyDays()}</Text>
-          <Text style={styles.statLabel}>{t.profile.daysTraining}</Text>
-        </GlassCard>
-        <GlassCard style={styles.statCard}>
-          <Trophy size={20} color={Colors.dark.accentGreen} />
-          <Text style={[styles.statValue, { color: Colors.dark.accentGreen }]}>
-            {stats.totalSubs}
-          </Text>
-          <Text style={styles.statLabel}>{t.profile.totalSubs}</Text>
-        </GlassCard>
-        <GlassCard style={styles.statCard}>
-          <TrendingUp size={20} color={Colors.dark.accentPurple} />
-          <Text style={[styles.statValue, { color: Colors.dark.accentPurple }]}>
-            {Math.floor(stats.totalDuration / 60)}
-          </Text>
-          <Text style={styles.statLabel}>{t.profile.hoursTrained}</Text>
-        </GlassCard>
+        <Entrance index={2} style={styles.statCardWrap}>
+          <GlassCard style={styles.statCard}>
+            <Calendar size={20} color={Colors.dark.accent} />
+            <Text style={styles.statValue}>{calculateJourneyDays()}</Text>
+            <Text style={styles.statLabel}>{t.profile.daysTraining}</Text>
+          </GlassCard>
+        </Entrance>
+        <Entrance index={3} style={styles.statCardWrap}>
+          <GlassCard style={styles.statCard}>
+            <Trophy size={20} color={Colors.dark.accentGreen} />
+            <Text style={[styles.statValue, { color: Colors.dark.accentGreen }]}>
+              {stats.totalSubs}
+            </Text>
+            <Text style={styles.statLabel}>{t.profile.totalSubs}</Text>
+          </GlassCard>
+        </Entrance>
+        <Entrance index={4} style={styles.statCardWrap}>
+          <GlassCard style={styles.statCard}>
+            <TrendingUp size={20} color={Colors.dark.accentPurple} />
+            <Text style={[styles.statValue, { color: Colors.dark.accentPurple }]}>
+              {Math.floor(stats.totalDuration / 60)}
+            </Text>
+            <Text style={styles.statLabel}>{t.profile.hoursTrained}</Text>
+          </GlassCard>
+        </Entrance>
       </View>
 
+      <Entrance index={5}>
       <GlassCard style={styles.settingsCard} noPadding>
         {settingsItems.map((item, index) => {
           const Icon = item.icon;
@@ -193,11 +211,14 @@ export default function ProfileScreen() {
           );
         })}
       </GlassCard>
+      </Entrance>
 
-      <TouchableOpacity style={styles.logoutButton}>
-        <LogOut size={18} color={Colors.dark.error} />
-        <Text style={styles.logoutText}>{t.profile.signOut}</Text>
-      </TouchableOpacity>
+      <Entrance index={6}>
+        <PressableScale style={styles.logoutButton} scaleTo={0.97}>
+          <LogOut size={18} color={Colors.dark.error} />
+          <Text style={styles.logoutText}>{t.profile.signOut}</Text>
+        </PressableScale>
+      </Entrance>
 
       <Text style={styles.version}>FlowState BJJ v1.0.0</Text>
 
@@ -239,7 +260,7 @@ export default function ProfileScreen() {
                   </View>
                   {language === lang && (
                     <View style={styles.checkIcon}>
-                      <Check size={18} color={Colors.dark.background} />
+                      <Check size={18} color={Colors.dark.onAccent} />
                     </View>
                   )}
                 </TouchableOpacity>
@@ -268,9 +289,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row-reverse',
   },
   title: {
-    fontSize: 28,
-    fontWeight: '700' as const,
+    fontFamily: Fonts.display,
+    fontSize: 32,
     color: Colors.dark.text,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
   },
   textRtl: {
     textAlign: 'right',
@@ -310,12 +333,14 @@ const styles = StyleSheet.create({
   editBadgeText: {
     fontSize: 11,
     fontWeight: '600' as const,
-    color: Colors.dark.background,
+    color: Colors.dark.onAccent,
   },
   name: {
-    fontSize: 24,
-    fontWeight: '700' as const,
+    fontFamily: Fonts.display,
+    fontSize: 28,
     color: Colors.dark.text,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
   },
   academy: {
     fontSize: 15,
@@ -358,9 +383,11 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   beltName: {
-    fontSize: 16,
-    fontWeight: '600' as const,
+    fontFamily: Fonts.display,
+    fontSize: 22,
     color: Colors.dark.text,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
   },
   stripesSection: {
     marginTop: 20,
@@ -392,7 +419,7 @@ const styles = StyleSheet.create({
     color: Colors.dark.textSecondary,
   },
   stripeTextActive: {
-    color: Colors.dark.background,
+    color: Colors.dark.onAccent,
   },
   statsGrid: {
     flexDirection: 'row',
@@ -400,14 +427,17 @@ const styles = StyleSheet.create({
     gap: 10,
     marginTop: 16,
   },
+  statCardWrap: {
+    flex: 1,
+  },
   statCard: {
     flex: 1,
     alignItems: 'center',
     paddingVertical: 20,
   },
   statValue: {
-    fontSize: 28,
-    fontWeight: '700' as const,
+    fontFamily: Fonts.display,
+    fontSize: 30,
     color: Colors.dark.text,
     marginTop: 8,
   },

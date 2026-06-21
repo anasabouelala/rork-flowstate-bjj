@@ -8,7 +8,7 @@ import {
   TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
-  ActivityIndicator,
+  Animated,
 } from 'react-native';
 import { Send, Bot, User, Sparkles, Trash2, Brain } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
@@ -17,7 +17,43 @@ import * as Haptics from 'expo-haptics';
 import Colors from '@/constants/colors';
 import { useApp } from '@/context/AppContext';
 import { useLanguage } from '@/context/LanguageContext';
+import { Entrance, PressableScale, USE_NATIVE } from '@/components/motion';
+import { Fonts } from '@/lib/typography';
 import { ChatMessage } from '@/types';
+
+// three dots that breathe in sequence while the coach "thinks"
+function TypingDots() {
+  const dots = useRef([new Animated.Value(0), new Animated.Value(0), new Animated.Value(0)]).current;
+  useEffect(() => {
+    const loops = dots.map((d, i) =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.delay(i * 160),
+          Animated.timing(d, { toValue: 1, duration: 320, useNativeDriver: USE_NATIVE }),
+          Animated.timing(d, { toValue: 0, duration: 320, useNativeDriver: USE_NATIVE }),
+        ]),
+      ),
+    );
+    loops.forEach((l) => l.start());
+    return () => loops.forEach((l) => l.stop());
+  }, [dots]);
+  return (
+    <View style={styles.typingDots}>
+      {dots.map((d, i) => (
+        <Animated.View
+          key={i}
+          style={[
+            styles.typingDot,
+            {
+              opacity: d.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }),
+              transform: [{ translateY: d.interpolate({ inputRange: [0, 1], outputRange: [0, -4] }) }],
+            },
+          ]}
+        />
+      ))}
+    </View>
+  );
+}
 
 export default function CoachScreen() {
   const { chatHistory, addChatMessage, clearChatHistory, user } = useApp();
@@ -117,9 +153,11 @@ export default function CoachScreen() {
       >
         {chatHistory.length === 0 ? (
           <View style={styles.welcomeContainer}>
-            <View style={styles.welcomeIcon}>
-              <Sparkles size={32} color={Colors.dark.accent} />
-            </View>
+            <Entrance from="scale">
+              <View style={styles.welcomeIcon}>
+                <Sparkles size={32} color={Colors.dark.accent} />
+              </View>
+            </Entrance>
             <Text style={styles.welcomeTitle}>{t.coach.askYourCoach}</Text>
             <Text style={styles.welcomeText}>
               {t.coach.getExpertAdvice}
@@ -128,35 +166,43 @@ export default function CoachScreen() {
             <View style={styles.suggestionsContainer}>
               <Text style={[styles.suggestionsTitle, rtl && styles.textRtl]}>{t.coach.tryAsking}</Text>
               {t.suggestedQuestions.map((question, index) => (
-                <TouchableOpacity
-                  key={index}
-                  style={styles.suggestionButton}
-                  onPress={() => {
-                    setInput(question);
-                  }}
-                >
-                  <Text style={[styles.suggestionText, rtl && styles.textRtl]}>{question}</Text>
-                </TouchableOpacity>
+                <Entrance key={index} index={index + 1}>
+                  <PressableScale
+                    scaleTo={0.97}
+                    style={styles.suggestionButton}
+                    onPress={() => {
+                      setInput(question);
+                    }}
+                  >
+                    <Text style={[styles.suggestionText, rtl && styles.textRtl]}>{question}</Text>
+                  </PressableScale>
+                </Entrance>
               ))}
             </View>
 
-            <TouchableOpacity
-              style={styles.quizButton}
-              onPress={() => router.push('/quiz')}
-            >
-              <Brain size={20} color={Colors.dark.accentPurple} />
-              <Text style={styles.quizButtonText}>{t.coach.takeKnowledgeQuiz}</Text>
-            </TouchableOpacity>
+            <Entrance index={5}>
+              <PressableScale
+                style={styles.quizButton}
+                onPress={() => router.push('/quiz')}
+              >
+                <Brain size={20} color={Colors.dark.accentPurple} />
+                <Text style={styles.quizButtonText}>{t.coach.takeKnowledgeQuiz}</Text>
+              </PressableScale>
+            </Entrance>
           </View>
         ) : (
           <>
             {chatHistory.map((message) => (
-              <View
+              <Entrance
                 key={message.id}
+                from={message.role === 'user' ? 'right' : 'left'}
+                distance={18}
+              >
+              <View
                 style={[
                   styles.messageRow,
-                  message.role === 'user' 
-                    ? (rtl ? styles.assistantRow : styles.userRow) 
+                  message.role === 'user'
+                    ? (rtl ? styles.assistantRow : styles.userRow)
                     : (rtl ? styles.userRow : styles.assistantRow),
                 ]}
               >
@@ -183,21 +229,24 @@ export default function CoachScreen() {
                 </View>
                 {message.role === 'user' && (
                   <View style={[styles.messageAvatar, styles.userAvatar]}>
-                    <User size={16} color={Colors.dark.background} />
+                    <User size={16} color={Colors.dark.onAccent} />
                   </View>
                 )}
               </View>
+              </Entrance>
             ))}
             {sendMessageMutation.isPending && (
-              <View style={[styles.messageRow, rtl ? styles.userRow : styles.assistantRow]}>
-                <View style={styles.messageAvatar}>
-                  <Bot size={16} color={Colors.dark.accent} />
+              <Entrance from="left" distance={18}>
+                <View style={[styles.messageRow, rtl ? styles.userRow : styles.assistantRow]}>
+                  <View style={styles.messageAvatar}>
+                    <Bot size={16} color={Colors.dark.accent} />
+                  </View>
+                  <View style={[styles.messageBubble, styles.assistantBubble, styles.typingBubble]}>
+                    <TypingDots />
+                    <Text style={styles.typingText}>{t.coach.thinking}</Text>
+                  </View>
                 </View>
-                <View style={[styles.messageBubble, styles.assistantBubble, styles.typingBubble]}>
-                  <ActivityIndicator size="small" color={Colors.dark.accent} />
-                  <Text style={styles.typingText}>{t.coach.thinking}</Text>
-                </View>
-              </View>
+              </Entrance>
             )}
           </>
         )}
@@ -215,7 +264,7 @@ export default function CoachScreen() {
             maxLength={500}
             textAlign={rtl ? 'right' : 'left'}
           />
-          <TouchableOpacity
+          <PressableScale
             style={[
               styles.sendButton,
               (!input.trim() || sendMessageMutation.isPending) && styles.sendButtonDisabled,
@@ -224,7 +273,7 @@ export default function CoachScreen() {
             disabled={!input.trim() || sendMessageMutation.isPending}
           >
             <Send size={18} color={input.trim() ? Colors.dark.background : Colors.dark.textMuted} />
-          </TouchableOpacity>
+          </PressableScale>
         </View>
         <Text style={styles.apiNote}>{t.coach.apiNote}</Text>
       </View>
@@ -269,9 +318,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   title: {
-    fontSize: 18,
-    fontWeight: '700' as const,
+    fontFamily: Fonts.display,
+    fontSize: 22,
     color: Colors.dark.text,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
   },
   subtitle: {
     fontSize: 13,
@@ -408,7 +459,7 @@ const styles = StyleSheet.create({
     lineHeight: 22,
   },
   userText: {
-    color: Colors.dark.background,
+    color: Colors.dark.onAccent,
   },
   assistantText: {
     color: Colors.dark.text,
@@ -422,6 +473,19 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: Colors.dark.textMuted,
     fontStyle: 'italic',
+  },
+  typingDots: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 4,
+    height: 16,
+    paddingBottom: 2,
+  },
+  typingDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: Colors.dark.accent,
   },
   inputContainer: {
     padding: 16,

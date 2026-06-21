@@ -1,7 +1,7 @@
 import createContextHook from '@nkzw/create-context-hook';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { TrainingSession, Technique, UserProfile, ChatMessage, Strategy, MindmapNode, MindmapConnection } from '@/types';
 import { mockUser, mockSessions, mockTechniques } from '@/mocks/data';
 
@@ -123,9 +123,10 @@ export const [AppProvider, useApp] = createContextHook(() => {
       await AsyncStorage.setItem(STORAGE_KEYS.strategies, JSON.stringify(newStrategies));
       return newStrategies;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['strategies'] });
-    },
+    // NOTE: intentionally NO invalidateQueries here. The in-memory `strategies`
+    // state is the source of truth during a session; re-fetching from
+    // AsyncStorage after every write created a race that could read mid-write
+    // and revert optimistic updates (lost moves / bounced out of the plan).
   });
 
   const addSession = (session: TrainingSession) => {
@@ -189,6 +190,18 @@ export const [AppProvider, useApp] = createContextHook(() => {
     syncChatMutation.mutate([]);
   };
 
+  // Keep a synchronous mirror of strategies so back-to-back writes (e.g.
+  // create plan → add first move) never read stale state.
+  const strategiesRef = useRef<Strategy[]>(strategies);
+  strategiesRef.current = strategies;
+  const commitStrategies = (updated: Strategy[]) => {
+    strategiesRef.current = updated;
+    setStrategies(updated);
+    syncStrategiesMutation.mutate(updated);
+  };
+  const mapStrategy = (strategyId: string, fn: (s: Strategy) => Strategy) =>
+    commitStrategies(strategiesRef.current.map((s) => (s.id === strategyId ? fn(s) : s)));
+
   const createStrategy = (name: string, description?: string) => {
     const newStrategy: Strategy = {
       id: Date.now().toString(),
@@ -199,96 +212,55 @@ export const [AppProvider, useApp] = createContextHook(() => {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    const updated = [newStrategy, ...strategies];
-    setStrategies(updated);
-    syncStrategiesMutation.mutate(updated);
+    commitStrategies([newStrategy, ...strategiesRef.current]);
     return newStrategy;
   };
 
   const updateStrategy = (strategyId: string, updates: Partial<Strategy>) => {
-    const updated = strategies.map((s) =>
-      s.id === strategyId ? { ...s, ...updates, updatedAt: new Date().toISOString() } : s
-    );
-    setStrategies(updated);
-    syncStrategiesMutation.mutate(updated);
+    mapStrategy(strategyId, (s) => ({ ...s, ...updates, updatedAt: new Date().toISOString() }));
   };
 
   const deleteStrategy = (strategyId: string) => {
-    const updated = strategies.filter((s) => s.id !== strategyId);
-    setStrategies(updated);
-    syncStrategiesMutation.mutate(updated);
+    commitStrategies(strategiesRef.current.filter((s) => s.id !== strategyId));
   };
 
   const addNodeToStrategy = (strategyId: string, node: MindmapNode) => {
-    const updated = strategies.map((s) => {
-      if (s.id === strategyId) {
-        return { ...s, nodes: [...s.nodes, node], updatedAt: new Date().toISOString() };
-      }
-      return s;
-    });
-    setStrategies(updated);
-    syncStrategiesMutation.mutate(updated);
+    mapStrategy(strategyId, (s) => ({ ...s, nodes: [...s.nodes, node], updatedAt: new Date().toISOString() }));
   };
 
   const updateNodePosition = (strategyId: string, nodeId: string, x: number, y: number) => {
-    const updated = strategies.map((s) => {
-      if (s.id === strategyId) {
-        return {
-          ...s,
-          nodes: s.nodes.map((n) => (n.id === nodeId ? { ...n, x, y } : n)),
-          updatedAt: new Date().toISOString(),
-        };
-      }
-      return s;
-    });
-    setStrategies(updated);
-    syncStrategiesMutation.mutate(updated);
+    mapStrategy(strategyId, (s) => ({
+      ...s,
+      nodes: s.nodes.map((n) => (n.id === nodeId ? { ...n, x, y } : n)),
+      updatedAt: new Date().toISOString(),
+    }));
   };
 
   const removeNodeFromStrategy = (strategyId: string, nodeId: string) => {
-    const updated = strategies.map((s) => {
-      if (s.id === strategyId) {
-        return {
-          ...s,
-          nodes: s.nodes.filter((n) => n.id !== nodeId),
-          connections: s.connections.filter((c) => c.fromNodeId !== nodeId && c.toNodeId !== nodeId),
-          updatedAt: new Date().toISOString(),
-        };
-      }
-      return s;
-    });
-    setStrategies(updated);
-    syncStrategiesMutation.mutate(updated);
+    mapStrategy(strategyId, (s) => ({
+      ...s,
+      nodes: s.nodes.filter((n) => n.id !== nodeId),
+      connections: s.connections.filter((c) => c.fromNodeId !== nodeId && c.toNodeId !== nodeId),
+      updatedAt: new Date().toISOString(),
+    }));
   };
 
   const addConnectionToStrategy = (strategyId: string, connection: MindmapConnection) => {
-    const updated = strategies.map((s) => {
-      if (s.id === strategyId) {
-        const exists = s.connections.some(
-          (c) => c.fromNodeId === connection.fromNodeId && c.toNodeId === connection.toNodeId
-        );
-        if (exists) return s;
-        return { ...s, connections: [...s.connections, connection], updatedAt: new Date().toISOString() };
-      }
-      return s;
+    mapStrategy(strategyId, (s) => {
+      const exists = s.connections.some(
+        (c) => c.fromNodeId === connection.fromNodeId && c.toNodeId === connection.toNodeId
+      );
+      if (exists) return s;
+      return { ...s, connections: [...s.connections, connection], updatedAt: new Date().toISOString() };
     });
-    setStrategies(updated);
-    syncStrategiesMutation.mutate(updated);
   };
 
   const removeConnectionFromStrategy = (strategyId: string, connectionId: string) => {
-    const updated = strategies.map((s) => {
-      if (s.id === strategyId) {
-        return {
-          ...s,
-          connections: s.connections.filter((c) => c.id !== connectionId),
-          updatedAt: new Date().toISOString(),
-        };
-      }
-      return s;
-    });
-    setStrategies(updated);
-    syncStrategiesMutation.mutate(updated);
+    mapStrategy(strategyId, (s) => ({
+      ...s,
+      connections: s.connections.filter((c) => c.id !== connectionId),
+      updatedAt: new Date().toISOString(),
+    }));
   };
 
   const stats = useMemo(() => {

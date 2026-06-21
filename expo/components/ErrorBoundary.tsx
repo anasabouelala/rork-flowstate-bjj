@@ -99,6 +99,6 @@ const styles = StyleSheet.create({
   btnText: {
     fontSize: 15,
     fontWeight: '700',
-    color: Colors.dark.background,
+    color: Colors.dark.onAccent,
   },
 });

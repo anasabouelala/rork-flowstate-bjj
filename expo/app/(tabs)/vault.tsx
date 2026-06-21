@@ -8,6 +8,8 @@ import { useApp } from '@/context/AppContext';
 import { useLanguage } from '@/context/LanguageContext';
 import TechniqueCard from '@/components/TechniqueCard';
 import GlassCard from '@/components/GlassCard';
+import { Entrance, PressableScale } from '@/components/motion';
+import { Fonts } from '@/lib/typography';
 import { TechniqueCategory, TechniqueLevel, Technique } from '@/types';
 
 type FilterCategory = 'all' | TechniqueCategory | 'favorites';
@@ -124,20 +126,22 @@ export default function VaultScreen() {
 
   return (
     <View style={styles.container}>
-      <View style={[styles.header, rtl && styles.headerRtl]}>
-        <View style={rtl ? styles.headerTextRtl : undefined}>
-          <Text style={[styles.title, rtl && styles.textRtl]}>{t.vault.technicalVault}</Text>
-          <Text style={[styles.subtitle, rtl && styles.textRtl]}>
-            {techniques.length} {t.vault.techniquesSaved}
-          </Text>
+      <Entrance from="top">
+        <View style={[styles.header, rtl && styles.headerRtl]}>
+          <View style={rtl ? styles.headerTextRtl : undefined}>
+            <Text style={[styles.title, rtl && styles.textRtl]}>{t.vault.technicalVault}</Text>
+            <Text style={[styles.subtitle, rtl && styles.textRtl]}>
+              {techniques.length} {t.vault.techniquesSaved}
+            </Text>
+          </View>
+          <PressableScale
+            style={styles.addButton}
+            onPress={() => router.push('/add-technique')}
+          >
+            <Plus size={22} color={Colors.dark.onAccent} strokeWidth={2.5} />
+          </PressableScale>
         </View>
-        <TouchableOpacity
-          style={styles.addButton}
-          onPress={() => router.push('/add-technique')}
-        >
-          <Plus size={22} color={Colors.dark.background} strokeWidth={2.5} />
-        </TouchableOpacity>
-      </View>
+      </Entrance>
 
       <View style={[styles.searchContainer, rtl && styles.searchContainerRtl]}>
         <Search size={18} color={Colors.dark.textMuted} />
@@ -175,30 +179,34 @@ export default function VaultScreen() {
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.grid}>
-          {filteredTechniques.map((technique) => (
+          {filteredTechniques.map((technique, i) => (
             <View key={technique.id} style={styles.cardWrapper}>
-              <TechniqueCard
-                technique={technique}
-                onToggleFavorite={() => toggleFavorite(technique.id)}
-                onDelete={() => handleDeleteTechnique(technique.id)}
-                onEdit={() => handleEditTechnique(technique)}
-              />
+              <Entrance index={i} from="scale">
+                <TechniqueCard
+                  technique={technique}
+                  onToggleFavorite={() => toggleFavorite(technique.id)}
+                  onDelete={() => handleDeleteTechnique(technique.id)}
+                  onEdit={() => handleEditTechnique(technique)}
+                />
+              </Entrance>
             </View>
           ))}
         </View>
 
         {filteredTechniques.length === 0 && (
-          <View style={styles.emptyState}>
-            <BookOpen size={48} color={Colors.dark.textMuted} />
-            <Text style={styles.emptyTitle}>
-              {search ? t.vault.noResults : t.vault.vaultEmpty}
-            </Text>
-            <Text style={styles.emptyText}>
-              {search
-                ? t.vault.tryDifferentSearch
-                : t.vault.addTechniquesFromYoutube}
-            </Text>
-          </View>
+          <Entrance from="scale">
+            <View style={styles.emptyState}>
+              <BookOpen size={48} color={Colors.dark.textMuted} />
+              <Text style={styles.emptyTitle}>
+                {search ? t.vault.noResults : t.vault.vaultEmpty}
+              </Text>
+              <Text style={styles.emptyText}>
+                {search
+                  ? t.vault.tryDifferentSearch
+                  : t.vault.addTechniquesFromYoutube}
+              </Text>
+            </View>
+          </Entrance>
         )}
 
         <View style={styles.bottomPadding} />
@@ -336,9 +344,11 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
   },
   title: {
-    fontSize: 28,
-    fontWeight: '700' as const,
+    fontFamily: Fonts.display,
+    fontSize: 32,
     color: Colors.dark.text,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
   },
   subtitle: {
     fontSize: 14,
@@ -408,7 +418,7 @@ const styles = StyleSheet.create({
     color: Colors.dark.textSecondary,
   },
   filterTextActive: {
-    color: Colors.dark.background,
+    color: Colors.dark.onAccent,
   },
   content: {
     flex: 1,

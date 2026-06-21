@@ -9,6 +9,8 @@ import { useLanguage } from '@/context/LanguageContext';
 import SessionCard from '@/components/SessionCard';
 import GlassCard from '@/components/GlassCard';
 import IntensitySlider from '@/components/IntensitySlider';
+import { Entrance, PressableScale } from '@/components/motion';
+import { Fonts } from '@/lib/typography';
 import { TrainingSession, SessionType } from '@/types';
 import { partners as defaultPartners } from '@/mocks/data';
 
@@ -132,20 +134,22 @@ export default function TrainingScreen() {
 
   return (
     <View style={styles.container}>
-      <View style={[styles.header, rtl && styles.headerRtl]}>
-        <View style={rtl ? styles.headerTextRtl : undefined}>
-          <Text style={[styles.title, rtl && styles.textRtl]}>{t.training.trainingLog}</Text>
-          <Text style={[styles.subtitle, rtl && styles.textRtl]}>
-            {thisWeekSessions.length} {t.training.sessionsThisWeek}
-          </Text>
+      <Entrance from="top">
+        <View style={[styles.header, rtl && styles.headerRtl]}>
+          <View style={rtl ? styles.headerTextRtl : undefined}>
+            <Text style={[styles.title, rtl && styles.textRtl]}>{t.training.trainingLog}</Text>
+            <Text style={[styles.subtitle, rtl && styles.textRtl]}>
+              {thisWeekSessions.length} {t.training.sessionsThisWeek}
+            </Text>
+          </View>
+          <PressableScale
+            style={styles.addButton}
+            onPress={() => router.push('/add-session')}
+          >
+            <Plus size={22} color={Colors.dark.onAccent} strokeWidth={2.5} />
+          </PressableScale>
         </View>
-        <TouchableOpacity
-          style={styles.addButton}
-          onPress={() => router.push('/add-session')}
-        >
-          <Plus size={22} color={Colors.dark.background} strokeWidth={2.5} />
-        </TouchableOpacity>
-      </View>
+      </Entrance>
 
       <ScrollView
         style={styles.content}
@@ -189,25 +193,28 @@ export default function TrainingScreen() {
         </View>
 
         <View style={styles.sessionsList}>
-          {filteredSessions.map((session) => (
-            <SessionCard 
-              key={session.id} 
-              session={session} 
-              onPress={() => handleEditSession(session)}
-              onEdit={() => handleEditSession(session)}
-              onDelete={() => handleDeleteSession(session)}
-            />
+          {filteredSessions.map((session, i) => (
+            <Entrance key={session.id} index={i}>
+              <SessionCard
+                session={session}
+                onPress={() => handleEditSession(session)}
+                onEdit={() => handleEditSession(session)}
+                onDelete={() => handleDeleteSession(session)}
+              />
+            </Entrance>
           ))}
         </View>
 
         {filteredSessions.length === 0 && (
-          <View style={styles.emptyState}>
-            <Calendar size={48} color={Colors.dark.textMuted} />
-            <Text style={styles.emptyTitle}>{t.training.noSessionsYet}</Text>
-            <Text style={styles.emptyText}>
-              {t.training.logFirstSession}
-            </Text>
-          </View>
+          <Entrance from="scale">
+            <View style={styles.emptyState}>
+              <Calendar size={48} color={Colors.dark.textMuted} />
+              <Text style={styles.emptyTitle}>{t.training.noSessionsYet}</Text>
+              <Text style={styles.emptyText}>
+                {t.training.logFirstSession}
+              </Text>
+            </View>
+          </Entrance>
         )}
 
         <View style={styles.bottomPadding} />
@@ -413,9 +420,11 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
   },
   title: {
-    fontSize: 28,
-    fontWeight: '700' as const,
+    fontFamily: Fonts.display,
+    fontSize: 32,
     color: Colors.dark.text,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
   },
   subtitle: {
     fontSize: 14,
@@ -472,7 +481,7 @@ const styles = StyleSheet.create({
     color: Colors.dark.textSecondary,
   },
   filterTextActive: {
-    color: Colors.dark.background,
+    color: Colors.dark.onAccent,
   },
   sessionCount: {
     fontSize: 13,
@@ -611,7 +620,7 @@ const styles = StyleSheet.create({
     color: Colors.dark.textSecondary,
   },
   durationTextActive: {
-    color: Colors.dark.background,
+    color: Colors.dark.onAccent,
   },
   partnersGrid: {
     flexDirection: 'row',

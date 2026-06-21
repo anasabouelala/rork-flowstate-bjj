@@ -65,6 +65,12 @@ export interface GameStats {
 
 export type ConnectionStyle = 'solid' | 'dashed' | 'glowing' | 'danger';
 
+// A node is either a TECHNIQUE (an action you do — sub, sweep, pass, escape) or a
+// POSITION/consequence (a state you arrive in — mount, side control, back). The
+// two are drawn very differently on the map. `kind` is optional for backward
+// compat: legacy nodes with no kind are treated as techniques.
+export type NodeKind = 'technique' | 'position';
+
 export interface MindmapNode {
   id: string;
   techniqueId: string;
@@ -72,15 +78,22 @@ export interface MindmapNode {
   y: number;
   label: string;
   category: TechniqueCategory;
+  kind?: NodeKind;
   confidence?: number;
   isAGame?: boolean;
+  notes?: string;
 }
+
+// The OUTCOME of an attempt lives on the connection (the line between moves), not
+// on a node — e.g. takedown → success (green) or fail (red). Undefined = neutral.
+export type ConnectionOutcome = 'success' | 'fail';
 
 export interface MindmapConnection {
   id: string;
   fromNodeId: string;
   toNodeId: string;
   label?: string;
+  outcome?: ConnectionOutcome;
   style?: ConnectionStyle;
 }
 

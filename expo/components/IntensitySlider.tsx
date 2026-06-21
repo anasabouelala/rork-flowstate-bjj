@@ -13,6 +13,7 @@ export default function IntensitySlider({ value, onChange }: IntensitySliderProp
   const thumbSize = 28;
   const position = useRef(new Animated.Value(((value - 1) / 9) * (sliderWidth - thumbSize))).current;
   const lastValue = useRef(value);
+  const grab = useRef(new Animated.Value(1)).current; // thumb swells while dragging
 
   const panResponder = useRef(
     PanResponder.create({
@@ -20,6 +21,7 @@ export default function IntensitySlider({ value, onChange }: IntensitySliderProp
       onMoveShouldSetPanResponder: () => true,
       onPanResponderGrant: () => {
         position.extractOffset();
+        Animated.spring(grab, { toValue: 1.25, friction: 5, tension: 200, useNativeDriver: false }).start();
       },
       onPanResponderMove: (_, gestureState) => {
         const newPosition = Math.max(0, Math.min(sliderWidth - thumbSize, gestureState.dx + (position as any)._offset));
@@ -36,6 +38,7 @@ export default function IntensitySlider({ value, onChange }: IntensitySliderProp
       },
       onPanResponderRelease: () => {
         position.flattenOffset();
+        Animated.spring(grab, { toValue: 1, friction: 4, tension: 180, useNativeDriver: false }).start();
       },
     })
   ).current;
@@ -84,7 +87,7 @@ export default function IntensitySlider({ value, onChange }: IntensitySliderProp
           style={[
             styles.thumb,
             {
-              transform: [{ translateX: position }],
+              transform: [{ translateX: position }, { scale: grab }],
               backgroundColor: getIntensityColor(),
             },
           ]}

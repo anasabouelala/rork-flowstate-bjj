@@ -11,6 +11,8 @@ import GlassCard from '@/components/GlassCard';
 import HeatMapCalendar from '@/components/HeatMapCalendar';
 import RadarChart from '@/components/RadarChart';
 import BeltBadge from '@/components/BeltBadge';
+import { Entrance } from '@/components/motion';
+import { Fonts } from '@/lib/typography';
 import { getTrainingDays, calculateGameStats } from '@/mocks/data';
 import { Language } from '@/constants/translations';
 
@@ -35,20 +37,23 @@ export default function DashboardScreen() {
 
   return (
     <ScrollView style={styles.container} showsVerticalScrollIndicator={false}>
-      <View style={[styles.header, rtl && styles.headerRtl]}>
-        <View style={rtl ? styles.headerLeftRtl : undefined}>
-          <Text style={[styles.greeting, rtl && styles.textRtl]}>{t.dashboard.welcomeBack}</Text>
-          <Text style={[styles.name, rtl && styles.textRtl]}>{user.name.split(' ')[0]}</Text>
-        </View>
-        <TouchableOpacity style={styles.avatarContainer}>
-          <Image source={{ uri: user.avatarUrl }} style={styles.avatar} />
-          <View style={styles.beltIndicator}>
-            <View style={[styles.beltDot, { backgroundColor: Colors.belt[user.beltRank] }]} />
+      <Entrance from="top">
+        <View style={[styles.header, rtl && styles.headerRtl]}>
+          <View style={rtl ? styles.headerLeftRtl : undefined}>
+            <Text style={[styles.greeting, rtl && styles.textRtl]}>{t.dashboard.welcomeBack}</Text>
+            <Text style={[styles.name, rtl && styles.textRtl]}>{user.name.split(' ')[0]}</Text>
           </View>
-        </TouchableOpacity>
-      </View>
+          <TouchableOpacity style={styles.avatarContainer}>
+            <Image source={{ uri: user.avatarUrl }} style={styles.avatar} />
+            <View style={styles.beltIndicator}>
+              <View style={[styles.beltDot, { backgroundColor: Colors.belt[user.beltRank] }]} />
+            </View>
+          </TouchableOpacity>
+        </View>
+      </Entrance>
 
       <View style={styles.bentoGrid}>
+        <Entrance index={1}>
         <View style={[styles.bentoRow, rtl && styles.bentoRowRtl]}>
           <GlassCard style={styles.statCard}>
             <View style={[styles.statHeader, rtl && styles.statHeaderRtl]}>
@@ -72,7 +77,9 @@ export default function DashboardScreen() {
             <Text style={[styles.statSub, rtl && styles.textRtl]}>{stats.totalSubs} {t.dashboard.given} • {stats.totalCaught} {t.dashboard.caught}</Text>
           </GlassCard>
         </View>
+        </Entrance>
 
+        <Entrance index={2}>
         <View style={[styles.bentoRow, rtl && styles.bentoRowRtl]}>
           <GlassCard style={styles.statCard}>
             <View style={[styles.statHeader, rtl && styles.statHeaderRtl]}>
@@ -100,7 +107,9 @@ export default function DashboardScreen() {
             <Text style={[styles.statSub, rtl && styles.textRtl]}>{t.dashboard.outOf10}</Text>
           </GlassCard>
         </View>
+        </Entrance>
 
+        <Entrance index={3}>
         <GlassCard style={styles.calendarCard}>
           <View style={[styles.cardHeader, rtl && styles.cardHeaderRtl]}>
             <Text style={[styles.cardTitle, rtl && styles.textRtl]}>{t.dashboard.trainingConsistency}</Text>
@@ -122,7 +131,9 @@ export default function DashboardScreen() {
           </View>
           <HeatMapCalendar trainingDays={trainingDays} />
         </GlassCard>
+        </Entrance>
 
+        <Entrance index={4}>
         <GlassCard style={styles.radarCard}>
           <View style={[styles.cardHeader, rtl && styles.cardHeaderRtl]}>
             <Text style={[styles.cardTitle, rtl && styles.textRtl]}>{t.dashboard.gameMap}</Text>
@@ -138,6 +149,7 @@ export default function DashboardScreen() {
             </View>
           </View>
         </GlassCard>
+        </Entrance>
 
       </View>
 
@@ -169,10 +181,12 @@ const styles = StyleSheet.create({
     color: Colors.dark.textSecondary,
   },
   name: {
-    fontSize: 28,
-    fontWeight: '700' as const,
+    fontFamily: Fonts.display,
+    fontSize: 34,
     color: Colors.dark.text,
     marginTop: 2,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
   },
   textRtl: {
     textAlign: 'right',
@@ -234,14 +248,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   statLabel: {
-    fontSize: 12,
-    color: Colors.dark.textSecondary,
-    fontWeight: '500' as const,
+    fontSize: 11,
+    color: Colors.dark.textMuted,
+    fontWeight: '700' as const,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
   },
   statValue: {
-    fontSize: 32,
-    fontWeight: '700' as const,
+    fontFamily: Fonts.display,
+    fontSize: 36,
     color: Colors.dark.text,
+    letterSpacing: 0.5,
   },
   statSub: {
     fontSize: 11,

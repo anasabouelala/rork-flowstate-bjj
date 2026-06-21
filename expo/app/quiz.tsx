@@ -419,7 +419,7 @@ export default function QuizScreen() {
             <Text style={styles.nextText}>
               {currentQuestion < questions.length - 1 ? t.quiz.next : t.quiz.finish}
             </Text>
-            <ArrowRight size={20} color={Colors.dark.background} style={rtl ? { transform: [{ rotate: '180deg' }] } : undefined} />
+            <ArrowRight size={20} color={Colors.dark.onAccent} style={rtl ? { transform: [{ rotate: '180deg' }] } : undefined} />
           </TouchableOpacity>
         )}
       </Animated.View>
@@ -583,7 +583,7 @@ const styles = StyleSheet.create({
   nextText: {
     fontSize: 16,
     fontWeight: '700' as const,
-    color: Colors.dark.background,
+    color: Colors.dark.onAccent,
   },
   loadingText: {
     fontSize: 16,
@@ -654,6 +654,6 @@ const styles = StyleSheet.create({
   doneText: {
     fontSize: 15,
     fontWeight: '700' as const,
-    color: Colors.dark.background,
+    color: Colors.dark.onAccent,
   },
 });
